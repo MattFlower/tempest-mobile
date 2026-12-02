@@ -36,11 +36,19 @@ for the user.
 cd ios && xcodegen generate                       # after any change to project.yml or new files
 xcodebuild -project ios/Tempest.xcodeproj -scheme Tempest \
   -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData \
-  -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build
+  -skipPackagePluginValidation -disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO build
 (cd ios/Packages/TempestKit && swift test)
 xcrun swift-format format --in-place --recursive ios
 xcrun swift-format lint --strict --recursive ios
 ```
+
+Package versions are pinned in
+`ios/Tempest.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`,
+the one file inside the generated project that is committed (`xcodegen
+generate` leaves it alone). CI builds with `-disableAutomaticPackageResolution`
+and fails if the file changes. To change a version, edit `project.yml`,
+regenerate, run `xcodebuild -resolvePackageDependencies -project
+ios/Tempest.xcodeproj`, and commit the new `Package.resolved` with it.
 
 `-skipPackagePluginValidation` is there because SwiftTerm runs a build-tool
 plugin (`SwiftTermBuildInfoPlugin`: it runs `git` on SwiftTerm's own checkout

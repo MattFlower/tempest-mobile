@@ -16,11 +16,16 @@ jobs:
       - run: xcodegen generate
         working-directory: ios
       # SwiftTerm runs a build-tool plugin, which xcodebuild cannot be asked
-      # to trust (see CLAUDE.md).
+      # to trust (see CLAUDE.md). Packages come only from the committed
+      # Package.resolved: if project.yml no longer matches it, the build fails
+      # instead of resolving new versions.
       - name: Build the app for the Simulator
         run: >
           xcodebuild -project ios/Tempest.xcodeproj -scheme Tempest
           -destination 'generic/platform=iOS Simulator'
           -derivedDataPath build/DerivedData
           -skipPackagePluginValidation
+          -disableAutomaticPackageResolution
           CODE_SIGNING_ALLOWED=NO build
+      - name: Package.resolved is unchanged
+        run: git diff --exit-code -- ios/Tempest.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved

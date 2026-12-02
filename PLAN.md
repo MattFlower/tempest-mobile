@@ -260,6 +260,10 @@ Decisions made in session 1:
   read and found harmless, and the user approved building with
   `-skipPackagePluginValidation`, locally and in CI. Read the plugin again
   on each SwiftTerm upgrade.
+- Every package version, SwiftTerm's own dependencies included, is pinned
+  by the committed `Package.resolved` inside `ios/Tempest.xcodeproj` (the
+  only committed file there; `xcodegen generate` keeps it). CI builds with
+  `-disableAutomaticPackageResolution` and fails if the file changes.
 - Swift 6 language mode with complete strict concurrency, in the app and
   in TempestKit.
 - TempestKit also declares macOS 26, so `swift test` runs on the Mac and in

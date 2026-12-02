@@ -270,8 +270,9 @@ Decisions made in session 1:
   CI without a Simulator.
 - swift-format: 4-space indents, 100 columns, `lint --strict` in CI.
 - CI runs on GitHub's `macos-26` runner: lint, `swift test`, then a
-  Simulator build with signing off. The repository has no remote yet, so
-  CI has not run; "CI passes" is still to be shown.
+  Simulator build with signing off. The repository is
+  `github.com/MattFlower/tempest-mobile`; its first CI run passed
+  (run 46984542473).
 
 #### Session 2: The contract and the daemon's skeleton [tempest3]
 

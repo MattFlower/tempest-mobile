@@ -1,0 +1,26 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  ios:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcrun swift-format lint --strict --recursive ios
+      - name: Test TempestKit
+        working-directory: ios/Packages/TempestKit
+        run: swift test
+      - run: xcodegen generate
+        working-directory: ios
+      # SwiftTerm runs a build-tool plugin, which xcodebuild cannot be asked
+      # to trust (see CLAUDE.md).
+      - name: Build the app for the Simulator
+        run: >
+          xcodebuild -project ios/Tempest.xcodeproj -scheme Tempest
+          -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath build/DerivedData
+          -skipPackagePluginValidation
+          CODE_SIGNING_ALLOWED=NO build

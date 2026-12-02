@@ -1,0 +1,522 @@
+# Tempest Mobile: plan
+
+Phone apps for Tempest (`~/code/tempest3`). iOS first, as a native SwiftUI
+app; Android later, in `android/` beside it. The phone talks to a small
+companion daemon that ships with Tempest. This file is the plan and its
+decisions. Each numbered session below is meant to be one Claude Code
+session: it says which repository it works in, what to read first, what to
+build, and what "done" means.
+
+## 1. What the app is for
+
+Tempest 3 dropped tempest2's Remote Control server, web dashboard and
+remote terminal hub, and said an iOS app would replace them (tempest3
+PLAN.md, decision 6). That fixes the scope. The phone is a **companion** for
+the agents running on your Mac. It is not a second Tempest:
+
+- See every agent on your Macs, grouped by worktree, with the same
+  status Tempest's sidebar shows (working, needs you, finished/unseen).
+- Open one and read what it said. Answer it: type a reply, approve or
+  refuse a prompt (Enter, Esc, arrows), interrupt it.
+- Watch a terminal or agent live, and type into it.
+- Start an agent, or a new worktree with an agent and a prompt.
+- Hear about it when an agent needs you.
+
+Out of scope for v1: editing files, Git/Jujutsu views, Code Review, the
+browser, language servers, the history browser (section 6).
+
+## 2. Architecture
+
+```
+ iPhone app ──HTTPS + WebSocket, /v1──▶ tempest-companion ──▶ herdr-core (hc)
+ (updates slowly)  the phone's contract  (ships with Tempest)   source of truth
+                                              │
+                                              └── tempest-control, tempest-core
+                                                  (launch, send, worktrees, attention)
+```
+
+**Decision: a companion daemon, `tempest-companion`, is the phone's only
+way in.** herdr-core stays the source of truth, as it is for the app, the
+`tempest` command line and `tempest-hook`. The daemon is a fourth client of
+it, beside those three.
+
+**Why a daemon rather than talking to herdr-core directly.** The phone app
+is released through the App Store and updated rarely. Tempest and
+herdr-core change every week, and herdr-core's API is marked preview. The
+daemon ships inside Tempest and changes with it, so the phone only ever
+depends on one contract, the companion API, which Tempest owns and keeps
+stable (section 3). Labels, status rules, herdr-core's protocol
+generations, and how worktrees and agents are started can all change on
+the Mac without a phone release.
+
+**Why not a server inside the app.** The phone must work while Tempest is
+closed, updating or crashed. That is when the agents keep running in
+herdr-core, and when the phone is most useful.
+
+**The daemon is an exception to tempest3's rules, and it has to earn it.**
+tempest3 says there is no server and no socket of its own (PLAN.md,
+Phase 4; `AI_DOCS/terminals-and-agents.md`). The daemon is a separate
+process, so it does not break the letter of that rule, but it does break
+its intent: Tempest would listen on the network. That friction is
+deliberate, and exceptions should be few. So:
+
+- Nothing in tempest3's PLAN.md or AI_DOCS changes until session 2 has
+  argued the case and the user has approved it.
+- Session 2 argues *against* the daemon first. It shows why ssh to
+  `hc connect`, with the phone's key tied to a forced command, is not
+  enough. Only then does it propose the exception, and it proposes it as
+  narrowly as possible.
+- Once approved, the exception covers the companion daemon and the push
+  relay (session 11), and nothing else. A later feature that seems to need
+  a port, a socket or a resident process on the Mac is refused by default.
+  It gets its own argued case, and it never gets folded into this one.
+
+### The daemon (in tempest3)
+
+- **Crate** `crates/tempest-companion`, binary `tempest-companion`, bundled
+  in `Tempest.app/Contents/MacOS` beside `tempest` and `tempest-hook`,
+  signed with them (`scripts/bundle.sh`). No GPUI dependency (tempest3
+  rule 3).
+- **Reuses the logic crates.** It calls `tempest-hc`, `tempest-control`
+  (launch, send, reply, read, worktree create) and `tempest-core`
+  (attention, hosts) as libraries, never by running the CLI. It follows
+  tempest3's external contracts (rule 4): the same hc session, labels and
+  config directory as the build it ships with.
+- **Lifecycle.** It is off by default. Settings → Phone turns it on, and
+  Tempest then registers it as a LaunchAgent with `SMAppService`
+  (macOS 13+; the plist lives in `Contents/Library/LaunchAgents`). launchd
+  keeps it running whether Tempest is open or not, and restarts it if it
+  crashes. Turning it off unregisters it. Because the binary lives in the
+  bundle, an update to Tempest updates the daemon. Tempest restarts it
+  after an update.
+- **Stack.** tokio + hyper/axum + rustls (tokio, hyper and rustls are
+  already in tempest3's Cargo.lock). `tempest-hc` is blocking, so calls to
+  it run on blocking threads, and one thread follows herdr-core's
+  `events.subscribe` and fans changes out to phones.
+- **Network.** It listens on the interfaces chosen in Settings (local
+  network, Tailscale), on a fixed default port that can be changed, and
+  advertises `_tempest._tcp` over Bonjour. Getting to the Mac from outside
+  the house is left to the network the user already has (Tailscale, a
+  VPN). The daemon never asks for a port to be opened to the internet, and
+  Settings warns against doing so.
+- **Security.**
+  - TLS with a self-signed certificate made on first run. The phone pins
+    the certificate's fingerprint, which it gets from the pairing QR code.
+  - Pairing: Settings → Phone shows a QR code with the addresses, the
+    port, the certificate fingerprint and a one-time code that expires
+    after five minutes.
+  - The phone makes a P-256 key in its Secure Enclave and sends the
+    public key, its name and the code to `POST /v1/pair`.
+  - After pairing, each connection signs a challenge with that key. The
+    key never leaves the phone.
+  - Settings lists paired phones with the time each was last seen, and
+    removes any of them. Pairing attempts are rate-limited.
+  - The phone can do only what the API offers. It never gets a shell.
+- **Logs** go to the config directory, beside `perf/backend.jsonl`.
+
+### The app (in this repository)
+
+- Swift 6 with strict concurrency, SwiftUI and Observation. The API
+  client is an actor; views read `@Observable` models on the main actor.
+- Apple frameworks plus one library, [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)
+  (MIT), for live terminals:
+  - `URLSession` and `URLSessionWebSocketTask`, with a delegate that pins
+    the certificate.
+  - `NWBrowser` for Bonjour.
+  - VisionKit's `DataScannerViewController` for the QR code.
+  - Security for the Secure Enclave key and the Keychain.
+  - `NWPathMonitor`, UserNotifications and ActivityKit.
+- The app knows nothing about herdr-core, labels or the `tempest` command
+  line. It knows the companion API.
+
+### Android later
+
+The same API, from Kotlin (OkHttp WebSockets, Android Keystore keys,
+Jetpack Compose). The contract (section 3) is what both apps are built
+from, so the Android app needs no shared code with iOS.
+
+## 3. The companion API and how it stays stable
+
+This is the point of the daemon, so it gets rules of its own.
+
+1. **Versioned paths.** Everything is under `/v1`. Within a version, the
+   API only grows: new endpoints, new optional fields, new event kinds,
+   new enum values. Nothing is removed, renamed or made to mean something
+   else.
+2. **Clients are tolerant.** The apps ignore unknown fields and unknown
+   event kinds, and every enum has an `unknown` case that is drawn
+   sensibly (an unknown status is a grey dot, not a crash).
+3. **Features, not versions.** `GET /v1/hello` returns the daemon's
+   version, the API versions it serves, and a list of features
+   (`terminal-stream`, `launch-worktree`, `push`, …). The app shows or
+   hides what it can do from the features, never by comparing version
+   numbers.
+4. **Breaking means `/v2`.** The daemon keeps serving `/v1` beside it for
+   at least twelve months after `/v2` ships. If the phone's newest version
+   is one the daemon no longer serves, both sides say so plainly: the app
+   says "update the app", and Settings → Phone says the phone is too old.
+5. **The schema is checked in and enforced.**
+   - The daemon's request and response types generate a JSON Schema with
+     `schemars` (already in tempest3's lockfile):
+     `crates/tempest-companion/schema/v1.json`.
+   - A growth-only test in tempest3 compares it with the schema of the
+     last released Tempest and fails on any removal or narrowing. herdr-core
+     uses the same approach.
+6. **Recorded fixtures.**
+   - tempest3's tests record real responses and events from a daemon
+     running on a scratch hc, into `schema/fixtures/`.
+   - This repository vendors the schema and fixtures at a pinned Tempest
+     version (`ios/Packages/TempestKit/Contract/`). Its tests decode every
+     fixture.
+   - Updating the vendored copy is a deliberate step, like upgrading a
+     dependency.
+7. **Phone-shaped, not herdr-shaped.** The API speaks in worktrees,
+   agents, terminals and their status (`working`, `needsInput`,
+   `finishedUnseen`, `idle`, `exited`). Working that status out from
+   labels and `attention.rs` stays on the Mac. Live terminals are the one
+   place raw bytes cross. They are VT output, which is stable on its own.
+
+The shape, to be settled in session 2:
+
+- Requests and replies are JSON over HTTPS: `hello`, `pair`, the
+  worktree and agent lists, `read`, `send`, `keys`, `interrupt`,
+  `launch`, and `worktree create`.
+- `GET /v1/events` is a WebSocket: a snapshot of everything, then
+  changes in order, a heartbeat, and a fresh snapshot after a gap. Each
+  connection can resume from the last event it saw.
+- `GET /v1/terminals/{id}/stream` is a WebSocket for one live terminal:
+  output to the phone, keys from it. It never resizes the terminal the
+  desktop is showing.
+
+## 4. Layout and tooling
+
+```
+tempest-mobile/
+  PLAN.md               this file
+  CLAUDE.md             rules and commands for sessions in this repo (session 1)
+  ios/
+    project.yml         XcodeGen spec; the .xcodeproj is generated and not committed
+    App/                the SwiftUI app target: screens, navigation, app lifecycle
+    Packages/TempestKit/  Swift package, no UI: API client, models, pairing, keys
+      Contract/         vendored schema and fixtures from tempest3, at a pinned version
+      Tests/
+  android/              later
+```
+
+- **Deployment target: iOS 26** (decided).
+- **XcodeGen**, so the project is a short text file Claude can read and
+  change, and diffs stay reviewable. Build and test from the command line
+  (`xcodebuild`, `xcrun simctl`), so a session can run the app in the
+  Simulator and take a screenshot.
+- **Tests at three levels.**
+  - Fixture decoding, with no network.
+  - The client against a small in-process fake of the API, for error and
+    reconnect paths.
+  - Integration against a real `tempest-companion` built from
+    `../tempest3` (`TEMPEST_COMPANION_BIN`) on a scratch hc session. These
+    are skipped when it's missing, as tempest3's `tempest-hc` tests are
+    without `hc`.
+- **Signing**: the same team as Tempest (`24P9P34MKT`). Bundle id
+  `net.gotempest.Mobile` (decided), from the domain Tempest owns. The
+  desktop app's `com.tempest.app` is not a domain we own, so the phone does
+  not copy it. Extensions use ids under it
+  (`net.gotempest.Mobile.NotificationService`). The name on the home
+  screen is "Tempest".
+- **Sessions that touch both repositories** add to the daemon and its
+  schema first, then to the app, and commit to each separately. A
+  tempest3 commit follows tempest3's own rules (its CLAUDE.md,
+  CHANGELOG.md, and PORTING.md where relevant).
+
+## 5. Sessions
+
+Each session ends with the builds green, tests passing, and this file
+updated: tick the session and write down any decision it made.
+
+### Phase A: foundations
+
+#### Session 1: Scaffold the app [tempest-mobile] — done 2026-12-02
+
+Read: this file; tempest3 `CLAUDE.md`.
+
+- `ios/project.yml`, the app target, the `TempestKit` package, an empty
+  first screen that runs in the Simulator. Add SwiftTerm and pin it.
+- `CLAUDE.md` for this repo: layout, the build, test and Simulator
+  commands, how to take a Simulator screenshot, the API rules of
+  section 3, and the exception rule of section 2. Sessions here never edit
+  tempest3's PLAN.md or AI_DOCS without an argued proposal and the user's
+  approval. A change that seems to need a new port, socket or process on
+  the Mac is a reason to stop and ask, not to extend the exception.
+- swift-format config; a GitHub Actions workflow on a macOS runner that
+  builds and runs `swift test`.
+- iOS 26, `net.gotempest.Mobile`.
+
+Done: `xcodebuild` builds, the app shows in the Simulator, CI passes.
+
+Decisions made in session 1:
+- SwiftTerm is pinned to exactly 1.99.5 (`exactVersion` in `project.yml`),
+  the latest release on 2026-12-02. Every release since 1.13 runs a
+  build-tool plugin (`SwiftTermBuildInfoPlugin`: `git` on SwiftTerm's own
+  checkout for a version stamp, plus a generated terminfo table). It was
+  read and found harmless, and the user approved building with
+  `-skipPackagePluginValidation`, locally and in CI. Read the plugin again
+  on each SwiftTerm upgrade.
+- Swift 6 language mode with complete strict concurrency, in the app and
+  in TempestKit.
+- TempestKit also declares macOS 26, so `swift test` runs on the Mac and in
+  CI without a Simulator.
+- swift-format: 4-space indents, 100 columns, `lint --strict` in CI.
+- CI runs on GitHub's `macos-26` runner: lint, `swift test`, then a
+  Simulator build with signing off. The repository has no remote yet, so
+  CI has not run; "CI passes" is still to be shown.
+
+#### Session 2: The contract and the daemon's skeleton [tempest3]
+
+Read: tempest3 `PLAN.md` (decision 6, Phase 4), `AI_DOCS/terminals-and-agents.md`,
+`crates/tempest-control/src/service.rs`, `crates/tempest-core/src/attention.rs`.
+
+This session starts with an argument, and no code until the user has
+answered it.
+
+- **Argue against the exception first.** Write
+  `docs/companion-exception.md` in tempest3. It has three parts:
+  - The rule as tempest3 states it, and why it is there.
+  - The strongest case for doing without the daemon: ssh to
+    `hc connect --session …` with the phone's key tied to a forced
+    command in `authorized_keys`, plus a vendored copy of herdr-core's
+    schema. Say what that costs in practice, especially when herdr-core's
+    API changes under a phone that hasn't updated.
+  - Only if that case fails: the narrowest exception that works. What it
+    covers (the companion daemon and the push relay), what it never
+    covers, and its limits. It is off by default, it is a separate
+    process, it offers only the companion API, and it never offers a
+    shell or arbitrary commands.
+- **Stop and ask the user to approve the proposal.** If they decline,
+  return to the ssh design (appendix A) and rewrite sessions 2–5 here.
+- Once it is approved, make the smallest edit to tempest3's PLAN.md that
+  records it: decision 6, a pointer to `docs/companion-exception.md`, and
+  the Phase 4 rule saying where the one exception lies. Add the daemon to
+  the clients table in `AI_DOCS/terminals-and-agents.md`. Leave the rest
+  of the rule's wording alone.
+- Write `docs/companion-api.md` in tempest3: the rules of section 3, the
+  endpoints, the event stream, the error shape (a stable `kind`, like
+  herdr-core's).
+- `crates/tempest-companion`: `hello`, the worktree and agent lists, and
+  the events WebSocket, on localhost over plain HTTP with a development
+  token. Pairing and TLS come in session 4.
+- Schema generation, the growth-only test and the first recorded
+  fixtures. Tests run against a scratch hc.
+
+Done: `curl` and `websocat` against the daemon show live agents changing
+status.
+
+#### Session 3: Running the daemon [tempest3]
+
+- Bundle and sign it (`scripts/bundle.sh`). Settings → Phone: on/off,
+  status (running, its address, errors).
+- Register it with `SMAppService` through `tempest-app/src/native.rs`;
+  unregister when turned off. Restart it after an update. Check that it
+  survives Tempest quitting and crashing, and that a development build and
+  a released one each run their own (separate config directories, hc
+  sessions and ports).
+- Logs, and a `tempest companion status` command for debugging.
+
+Done: turn it on, quit Tempest, and the daemon still answers.
+
+#### Session 4: Pairing and security [tempest3]
+
+- The self-signed certificate on first run; TLS with rustls.
+- Settings → Phone shows the pairing QR code. `POST /v1/pair` takes the
+  one-time code and the phone's public key. Every connection after that
+  signs a challenge with the key.
+- The list of paired phones, with removal. Rate limits. Which interfaces
+  to listen on. Bonjour.
+- Security tests: a wrong code, an expired code, a removed phone, a
+  replayed challenge, and no access to anything without pairing.
+
+Done: pairing works from a test client in Rust, and nothing is reachable
+without it.
+
+#### Session 5: The client and pairing in the app [tempest-mobile]
+
+- Vendor the schema and fixtures; Codable types for them, with `unknown`
+  cases; decode tests over every fixture.
+- `CompanionClient` (an actor): pinned TLS, the signed challenge,
+  requests, and the events WebSocket with resume.
+- Pairing: scan the QR code, make the Secure Enclave key (can require
+  Face ID), pair, keep the Mac in the Keychain. Find Macs on the local
+  network with Bonjour. Allow more than one Mac.
+- Gate features on `hello`.
+
+Done: pair a real iPhone with this Mac and see the raw agent list arrive.
+
+### Phase B: features (both repositories)
+
+#### Session 6: The agent list
+
+- Daemon: whatever the list still lacks (status from `attention.rs`,
+  unseen turns, SSH host terminals under their host folders).
+- App: worktrees with their agents and terminals, live; status dots that
+  mean what the desktop sidebar's mean; a "Needs you" section at the top,
+  the phone's version of ⌘⇧A; a clear "not connected" state and when it
+  was last seen.
+
+Done: start and stop agents on the Mac, and the list follows within a
+second.
+
+#### Session 7: Reading and answering an agent
+
+- Daemon: `read` (screen and recent history), `send` and `reply` through
+  `tempest-control` with its header rules, `keys`, `interrupt`, and
+  marking a turn seen.
+- App: the agent screen with selectable text; a reply box; a row of keys
+  for prompts (Enter, Esc, ↑, ↓, Tab, Ctrl-C, Interrupt). Reading on the
+  phone clears the unseen dot on the desktop too.
+
+Done: answer a real Claude permission prompt from the phone, and the
+desktop shows the agent working again.
+
+#### Session 8: Live terminals
+
+- Daemon: the terminal stream WebSocket over `terminal.attach` in a mode
+  that does not resize the desktop's terminal (check what `observe`,
+  `display` and `resize_notifications` do, and write it down in
+  `docs/companion-api.md`). Reattach after a `restarted` event, behind the
+  phone's back.
+- App: SwiftTerm's `TerminalView` on that stream; a keyboard accessory
+  bar (Esc, Ctrl, Tab, arrows, paste).
+- Measure the time from a key pressed to its echo, on Wi-Fi and over
+  Tailscale on cellular.
+
+Done: watch a build scroll by in real time, and type into a shell.
+
+#### Session 9: Starting work
+
+- Daemon: `launch` and `worktree create` through `tempest-control`; the
+  repos and the agents on offer.
+- App: new agent (worktree, agent, model, effort, plan mode, prompt);
+  new worktree with an agent (repo, name, branch). After launching, open
+  the new agent.
+
+Done: start a worktree and an agent from the phone, and see it appear in
+the desktop sidebar.
+
+#### Session 10: Staying connected
+
+- Daemon: resume from the last event across reconnects, heartbeats, and
+  limits on slow consumers.
+- App: reconnect with backoff on network changes (`NWPathMonitor`), on
+  returning to the foreground, and after the Mac sleeps. Never show stale
+  state as live.
+- Errors people can act on: the daemon is off, the Mac is asleep or
+  unreachable, the phone was removed, the app is too old.
+- Tests with a transport that drops on purpose.
+
+Done: walk out of Wi-Fi range and back, with Tailscale on, and the app
+recovers by itself.
+
+#### Session 11: Notifications [both, plus a relay]
+
+The daemon sees every status change, so it decides *when* to notify.
+That half is the daemon's job:
+- Which events notify (needs input, finished, exited), chosen per phone
+  in the app and kept by the daemon.
+- Quiet hours.
+- Not notifying about an agent you are looking at on the desktop.
+- Collapsing a burst of events into one notification.
+
+The other half is delivery to a phone that is asleep, and the daemon
+cannot do that on its own. APNs accepts pushes only from someone holding
+Tempest's APNs signing key, and that key cannot ship inside Tempest.
+Anyone who pulled it out of the bundle could send pushes to every
+Tempest phone, and Apple would revoke it. So delivery is a second
+executable that holds the key and runs somewhere we host:
+
+**`tempest-push-relay`**, a small Rust binary in the tempest3 workspace,
+sharing the daemon's types and schema.
+
+- **Registration.** The phone gets its APNs token and registers it with
+  the relay. The relay returns an opaque handle and a secret. The phone
+  passes both to its daemon over the paired, pinned connection. The relay
+  never learns which Mac, user or repository a handle belongs to.
+- **End-to-end encryption.** At pairing, the phone and the daemon agree a
+  notification key. The daemon encrypts the notification ("claude in
+  tempest-mobile needs you"). The relay forwards ciphertext as a
+  `mutable-content` push, and the app's Notification Service Extension
+  (`net.gotempest.Mobile.NotificationService`) decrypts it on the phone.
+  The relay sees only a handle, a size and a time.
+- **Abuse limits.** A handle can be revoked by the phone, a secret is
+  needed per handle, there is a per-handle rate limit, and the relay keeps
+  nothing beyond the handle table.
+- **Live Activities** for an agent that is working come through the same
+  relay with ActivityKit push tokens.
+
+It also needs hosting, which is the real cost. It has to be small and
+stateless apart from the handle table: one container on Fly.io, or a
+Cloudflare Worker if the relay is better written in TypeScript there.
+Pick one at the start of the session, along with who pays and how the
+APNs key is stored there.
+
+The no-hosting alternative to look at first: **CloudKit.** The daemon
+writes a record to the user's private iCloud database, and a
+subscription on the phone turns it into a push. Apple does the delivery,
+nothing is hosted, and the data stays in the user's iCloud. It works only
+if both devices use the same Apple ID, and only if a helper inside a
+Developer ID app can hold the iCloud entitlement (it may have to be a
+small helper `.app` in the bundle rather than a bare binary). It also
+cannot update Live Activities. Spend the first hour proving or refusing
+it. If it works, notifications use it, and the relay is built later, or
+never, for Live Activities.
+
+Done: the decision recorded here, and a notification arriving on a
+locked phone within a few seconds of an agent asking for input, with
+Tempest itself closed.
+
+#### Session 12: Polish [tempest-mobile]
+
+- iPad: a `NavigationSplitView` with the list beside the agent or
+  terminal; a hardware keyboard in the terminal.
+- Tempest's dark and light palettes (tempest3 `app_view/theme.rs`), the
+  app icon from `tempest3/assets`.
+- Accessibility: Dynamic Type, VoiceOver labels for status dots,
+  contrast. Haptics for sending and interrupting.
+
+#### Session 13: Release
+
+- App: privacy manifest; App Store text; screenshots from a demo setup
+  (never real data, as on the tempest3 website); export compliance (TLS
+  only, exempt); a workflow that archives and uploads to TestFlight.
+- tempest3: the first Tempest release that ships the daemon. Its schema
+  becomes the base the growth-only test checks against. A "Phone app" page
+  on gotempest.net.
+- A compatibility check that stays: tempest3's CI decodes the fixtures of
+  the oldest app version still supported, so a Tempest release can never
+  break a phone that hasn't updated.
+
+## 6. Later
+
+- Past agent sessions (tempest3's history), read only, through
+  `tempest-history` in the daemon.
+- Pages and markdown that agents ask Tempest to show (`tempest.show`).
+- Read-only diffs of a worktree's changes.
+- Android: `android/`, Kotlin and Jetpack Compose, built from
+  `docs/companion-api.md` and the same fixtures. Plan its sessions when
+  iOS has shipped to TestFlight. If the relay is built, it also sends
+  through FCM.
+
+## Appendix A: the ssh design (the fallback if the exception is refused)
+
+No new process on the Mac. The phone uses ssh (Citadel, on SwiftNIO SSH)
+with a Secure Enclave P-256 key. In `authorized_keys`, that key is tied
+to a forced command: a small wrapper that allows only two things, and
+turns off port forwarding and the shell:
+- `hc connect --session <tempest session>`, for `events.subscribe`,
+  `terminal.read`, `terminal.attach` (observe mode), `send`, `keys`,
+  `interrupt` and `label`.
+- A fixed list of `tempest … --json` commands (`worktree create`,
+  `agent launch`, `repo list`).
+
+The app then reads `tempest.*` labels itself, so the phone depends on
+herdr-core's preview API and on Tempest's label rules. That dependency is
+the cost the daemon was proposed to remove. Pushes still need a relay or
+CloudKit. With no daemon, the only thing on the Mac that could send them
+is `tempest-hook`, which already runs whenever an agent's status changes.

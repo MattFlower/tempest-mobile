@@ -1,0 +1,101 @@
+# Tempest Mobile
+
+The phone apps for Tempest (`~/code/tempest3`): iOS first, as a native SwiftUI
+app; Android later, in `android/`. The phone is a companion for the agents
+running on a Mac, and talks only to `tempest-companion`, a daemon that ships
+inside Tempest. `PLAN.md` is the plan and its decisions. Read it before
+starting work, and at the end of a session tick the session there and write
+down any decision it made.
+
+## Layout
+
+- `ios/project.yml`: the XcodeGen spec. The `.xcodeproj` is generated from it
+  and not committed; change the spec, never the project.
+- `ios/App/`: the SwiftUI app target (screens, navigation, app lifecycle).
+  Bundle id `net.gotempest.Mobile`, "Tempest" on the home screen, iOS 26,
+  team `24P9P34MKT`. Extensions use ids under the app's
+  (`net.gotempest.Mobile.NotificationService`).
+- `ios/Packages/TempestKit/`: a Swift package with no UI: the API client,
+  models, pairing, keys. It builds for macOS too, so `swift test` runs
+  without a Simulator.
+  - `Contract/`: the companion API's schema and fixtures, vendored from
+    tempest3 at a pinned Tempest version (session 5 onwards).
+- `.swift-format`: formatting rules for all Swift here.
+- `.github/workflows/ci.yml`: builds the app for the Simulator and runs
+  `swift test` on a macOS runner.
+
+Swift 6 with strict concurrency, SwiftUI and Observation. The API client is
+an actor; views read `@Observable` models on the main actor. Apple
+frameworks only, plus SwiftTerm (pinned to an exact version in
+`project.yml`) for live terminals. Adding another dependency is a decision
+for the user.
+
+## Commands
+
+```sh
+cd ios && xcodegen generate                       # after any change to project.yml or new files
+xcodebuild -project ios/Tempest.xcodeproj -scheme Tempest \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData \
+  -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build
+(cd ios/Packages/TempestKit && swift test)
+xcrun swift-format format --in-place --recursive ios
+xcrun swift-format lint --strict --recursive ios
+```
+
+`-skipPackagePluginValidation` is there because SwiftTerm runs a build-tool
+plugin (`SwiftTermBuildInfoPlugin`: it runs `git` on SwiftTerm's own checkout
+to stamp its version, and generates a terminfo table). Xcode asks to trust a
+plugin once; `xcodebuild` cannot ask. When SwiftTerm is upgraded, read the
+plugin again before building it.
+
+### Running in the Simulator and taking a screenshot
+
+```sh
+xcrun simctl list devices available               # an iOS 27.2 "iPhone 18 Pro" comes with Xcode 27.2
+xcrun simctl bootstatus "iPhone 18 Pro" -b          # boots it and waits until it is ready
+xcrun simctl install "iPhone 18 Pro" build/DerivedData/Build/Products/Debug-iphonesimulator/Tempest.app
+xcrun simctl launch "iPhone 18 Pro" net.gotempest.Mobile
+xcrun simctl io "iPhone 18 Pro" screenshot /path/to/shot.png
+xcrun simctl shutdown "iPhone 18 Pro"
+```
+
+If no iOS Simulator runtime is installed, `xcodebuild -downloadPlatform iOS`
+fetches one (about 8 GB).
+
+The device does not need the Simulator app open to take a screenshot. Put
+screenshots in the session's scratch directory, not the repository. Like
+tempest3's website, anything published (App Store screenshots) comes from a
+demo setup, never real agents or repositories.
+
+## Rules
+
+1. **The app knows only the companion API.** Never herdr-core, `tempest.*`
+   labels or the `tempest` command line. Working out status from labels
+   stays on the Mac.
+2. **The API's stability rules** (PLAN.md section 3):
+   - Everything is under `/v1`, and within a version the API only grows. A
+     change that removes, renames or narrows something is `/v2`, and the
+     daemon serves `/v1` beside it for twelve months.
+   - The app is tolerant: it ignores unknown fields and event kinds, and
+     every enum has an `unknown` case that is drawn sensibly (an unknown
+     status is a grey dot, never a crash).
+   - The app shows or hides what it can do from `hello`'s feature list,
+     never by comparing version numbers.
+   - The schema and fixtures in `Contract/` are vendored at a pinned Tempest
+     version, and every fixture decodes in `swift test`. Updating them is a
+     deliberate step, like upgrading a dependency.
+3. **The daemon is tempest3's one exception, and it stays narrow.** tempest3
+   has no server and no socket of its own; the companion daemon (and the push
+   relay of session 11) are the only exception. A change that seems to need
+   another port, socket or resident process on the Mac is a reason to stop
+   and ask the user, not to extend the exception.
+4. **Never edit tempest3's `PLAN.md` or `AI_DOCS/`** without first writing an
+   argued proposal and getting the user's approval.
+5. **Sessions that touch both repositories** change the daemon and its schema
+   first, then the app, and commit to each separately. A tempest3 commit
+   follows tempest3's own rules (its CLAUDE.md, CHANGELOG.md, and PORTING.md
+   where relevant).
+6. **Tests at three levels**: fixture decoding with no network; the client
+   against an in-process fake of the API; integration against a real
+   `tempest-companion` from `../tempest3` (`TEMPEST_COMPANION_BIN`) on a
+   scratch hc session, skipped when it is missing.

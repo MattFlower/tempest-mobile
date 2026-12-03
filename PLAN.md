@@ -274,7 +274,7 @@ Decisions made in session 1:
   `github.com/MattFlower/tempest-mobile`; its first CI run passed
   (run 46984542473).
 
-#### Session 2: The contract and the daemon's skeleton [tempest3]
+#### Session 2: The contract and the daemon's skeleton [tempest3] — done 2026-12-02
 
 Read: tempest3 `PLAN.md` (decision 6, Phase 4), `AI_DOCS/terminals-and-agents.md`,
 `crates/tempest-control/src/service.rs`, `crates/tempest-core/src/attention.rs`.
@@ -313,6 +313,31 @@ answered it.
 
 Done: `curl` and `websocat` against the daemon show live agents changing
 status.
+
+Decisions made in session 2 (tempest3 PR #29, merged as `e8708a6`):
+- The exception was argued in tempest3's `docs/companion-exception.md` and
+  approved by the user. It covers `tempest-companion` and the off-Mac push
+  relay, nothing else. tempest3's PLAN.md (decision 6, Phase 4) now lists
+  two exceptions, `browser.sock` and this one. Anything else that needs a
+  port, socket or resident process is refused by default.
+- The argument found that appendix A's forced command could not be bare
+  `hc connect`, because that API includes `machine.exec`, `terminal.run`
+  and `file.write`. The daemon's handlers do not depend on their
+  transport, so the same API could later be served over ssh stdio.
+- **Typing into terminals:** input goes only to agent terminals. Shells are
+  watch-only unless the user turns on "Allow typing into shells" in
+  Settings → Phone. Otherwise the daemon refuses with
+  `kind: "shell_input_off"`. Session 8 builds to this.
+- The contract is in tempest3's `docs/companion-api.md`. The schema is
+  `crates/tempest-companion/schema/v1.json`, checked against
+  `v1.baseline.json` by a growth-only test, with fixtures in
+  `schema/fixtures/`.
+- Statuses are worked out on the Mac by
+  `tempest_core::attention::Activity::from_report`, which the desktop
+  sidebar now uses as well: `working`, `needsInput`, `finishedUnseen`,
+  `idle`, `exited`.
+- The default port is 7419. Until session 4 the daemon serves only
+  127.0.0.1, with a development token, and refuses any other address.
 
 #### Session 3: Running the daemon [tempest3]
 

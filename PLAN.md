@@ -339,7 +339,7 @@ Decisions made in session 2 (tempest3 PR #29, merged as `e8708a6`):
 - The default port is 7419. Until session 4 the daemon serves only
   127.0.0.1, with a development token, and refuses any other address.
 
-#### Session 3: Running the daemon [tempest3]
+#### Session 3: Running the daemon [tempest3] — done 2026-12-03
 
 - Bundle and sign it (`scripts/bundle.sh`). Settings → Phone: on/off,
   status (running, its address, errors).
@@ -351,6 +351,32 @@ Decisions made in session 2 (tempest3 PR #29, merged as `e8708a6`):
 - Logs, and a `tempest companion status` command for debugging.
 
 Done: turn it on, quit Tempest, and the daemon still answers.
+
+Decisions made in session 3 (tempest3 PR #31, merged as `00570c5`):
+
+| Build | launchd label | Port | Data folder | hc session |
+|---|---|---|---|---|
+| Released | `com.tempest.app.companion` | 7419 | `~/.config/tempest` | `tempest` |
+| Dev | `com.tempest.app.dev.companion` | 7420 | `~/.config/tempest3-dev` | `tempest3-dev` |
+
+- Labels and ports come from the compiled channel, so a dev build can
+  only register, restart or check the dev daemon.
+- On or off is whether the daemon is registered with SMAppService. It is
+  not a setting in `config.json`.
+- After an update, Tempest restarts the daemon at startup if `/v1/hello`
+  reports another version, or if the bundle's binary is newer than the
+  daemon's current run. It uses `launchctl kickstart -k`.
+- An ad hoc signed dev bundle can register the agent (tested on
+  macOS 27.2.1).
+- The approved exception doc gained one sentence, kept by the user: the
+  app may also read launchd's view of the daemon and the `hello` it
+  serves on loopback.
+- `tempest companion status [--json]` works with Tempest closed.
+- Untested, and to check in session 13 with a Developer ID build:
+  - the "needs approval in Login Items" path;
+  - the approval prompt on a fresh Mac;
+  - whether the registration survives an update installed over the
+    bundle.
 
 #### Session 4: Pairing and security [tempest3]
 

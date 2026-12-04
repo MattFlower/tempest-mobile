@@ -378,7 +378,7 @@ Decisions made in session 3 (tempest3 PR #31, merged as `00570c5`):
   - whether the registration survives an update installed over the
     bundle.
 
-#### Session 4: Pairing and security [tempest3]
+#### Session 4: Pairing and security [tempest3] — done 2026-12-03
 
 - The self-signed certificate on first run; TLS with rustls.
 - Settings → Phone shows the pairing QR code. `POST /v1/pair` takes the
@@ -391,6 +391,70 @@ Decisions made in session 3 (tempest3 PR #31, merged as `00570c5`):
 
 Done: pairing works from a test client in Rust, and nothing is reachable
 without it.
+
+Decisions made in session 4 (tempest3 PR #40, merged as `1a32a9a`). The
+full design and threat model are in tempest3's `docs/companion-api.md`
+("Pairing and security"); this is the summary.
+- **TLS 1.3 only, HTTP/1.1, no plain-HTTP port anywhere.** The certificate
+  is self-signed ECDSA P-256, named `tempest-companion`, made on first
+  run and never renewed. The phone pins the SHA-256 of its DER (64 lowercase
+  hex) from the QR code. It doesn't evaluate the chain, name or dates.
+- **The TLS key is a `0600` file**, `<data dir>/companion/tls-key.der`, in
+  a `0700` folder kept out of Time Machine. It isn't in the Keychain,
+  because an ad hoc signed daemon loses Keychain access when it's rebuilt
+  (tried on macOS 27.2.1), and losing the key would silently unpair every
+  phone.
+- **Pairing:**
+  - The QR code holds JSON (`PairingCode`), not a link, so that no other
+    app can claim it: `tempest`, `name`, `addresses`, `port`,
+    `fingerprint` and `code` (128 bits, as 32 hex characters).
+  - The code works once, for five minutes. Five wrong tries cancel it, and
+    Settings → Phone shows the count.
+  - `POST /v1/pair` carries `code`, `publicKey` (X9.63, base64), `name`
+    and `signature`. The signature is ECDSA P-256 SHA-256, DER, over
+    `tempest-companion pair v1\n<fingerprint>\n<code>\n<publicKey>`.
+  - The Mac's user then approves. Both sides show six check digits:
+    `SHA-256("tempest-companion check v1\n"+publicKey)`, its first 4 bytes
+    big-endian, mod 1 000 000. The request waits up to two minutes, so the
+    phone allows 130 seconds.
+  - The answers are `PairReply` (`phoneId`, `pairedAt`), or
+    `approval_denied`, `approval_timeout` or `pairing_closed`.
+    `pairing_closed` covers a wrong code and an unopened pairing alike.
+- **Sessions:**
+  - `POST /v1/auth/challenge` returns 32 random bytes, good once, for 60
+    seconds.
+  - The phone signs
+    `tempest-companion auth v1\n<fingerprint>\n<phoneId>\n<challenge>` and
+    sends it to `POST /v1/auth/session`, which returns a 15-minute bearer
+    token. Tokens aren't extended.
+  - WebSockets close with code 4401 when the session ends.
+  - The phone id is the hex of the first 16 bytes of SHA-256 of the public
+    key.
+  - Without a session, only `hello`, `pair` and the two `auth` endpoints
+    answer. Everything else is `401`, and loopback gets no exception. The
+    development token is gone.
+- **Removing a phone** in Settings cuts its sessions and sockets within
+  half a second. After that it gets `not_paired`.
+- **Where it listens:**
+  - `127.0.0.1` always. Optionally the local network (private IPv4 on
+    Ethernet or Wi-Fi interfaces, on every network the Mac joins) and
+    Tailscale (`100.64.0.0/10` on `utun`). Each address is bound
+    separately, never `0.0.0.0`, and never IPv6 or a public address.
+  - Only loopback is on at first, and the port can be changed.
+- **Bonjour:**
+  - The daemon advertises `_tempest._tcp` through `DNSServiceRegister`,
+    only on the local network, under the name macOS gives it.
+  - The TXT record holds only `v=1`. The phone recognises its Mac by the
+    pinned certificate, not by anything in the advertisement.
+  - `hello` hides the exact version from strangers who have no session.
+- **Notification key (session 11):** it will be an optional field in
+  `PairRequest` and `PairReply`, a growth-only change. Phones paired before
+  then get an authenticated endpoint instead of pairing again.
+- **Fixtures** for building the phone side: `vector-pair.json` and
+  `vector-auth.json`, with known keys and signatures.
+- **Still untested:** a real phone scanning the QR code, and the Local
+  Network permission prompt (session 5). The Developer ID Keychain
+  behaviour (session 13).
 
 #### Session 5: The client and pairing in the app [tempest-mobile]
 

@@ -1,0 +1,381 @@
+import CryptoKit
+import Foundation
+import Network
+import Security
+import Synchronization
+
+@testable import TempestKit
+
+/// A small in-process stand-in for `tempest-companion` (CLAUDE.md rule 6,
+/// level 2): real TLS 1.3 on loopback with a throwaway certificate, the
+/// pairing and session exchange checked as the daemon checks them, and an
+/// events WebSocket that each test scripts.
+///
+/// HTTP/1.1 and WebSocket framing are written by hand here: enough for
+/// one request per connection and server-to-client text and close frames.
+final class FakeCompanion: Sendable {
+    struct State {
+        /// Phones this "Mac" knows, by id: their base64 public keys.
+        var phones: [String: String] = [:]
+        var challenges: Set<String> = []
+        var tokens: Set<String> = []
+        var sessionLifetime: UInt64 = 900
+        var challengesIssued = 0
+        var sessionsIssued = 0
+        /// Answer 401 to every authorized request, whatever the token.
+        var alwaysUnauthorized = false
+        /// What `POST /v1/pair` answers once its signature checks out.
+        var pairing: PairOutcome = .allow
+        var requests: [String] = []
+        var eventConnections: [String] = []
+        var agents: [Agent] = []
+    }
+
+    enum PairOutcome { case allow, deny }
+
+    let state = Mutex(State())
+    let fingerprint: String
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "fake-companion")
+    /// Scripts each events connection; called with its index from 0 and
+    /// its query items.
+    private let events: Mutex<(@Sendable (Int, [String: String], EventSocket) async -> Void)?> =
+        Mutex(nil)
+
+    var port: UInt16 { listener.port?.rawValue ?? 0 }
+    var endpoint: Endpoint { Endpoint(host: "127.0.0.1", port: port) }
+
+    init() async throws {
+        let (identity, certificate) = try Self.identity()
+        fingerprint = Hex.string(SHA256.hash(data: SecCertificateCopyData(certificate) as Data))
+        let tls = NWProtocolTLS.Options()
+        guard let secIdentity = sec_identity_create(identity) else { throw FakeError.identity }
+        sec_protocol_options_set_local_identity(tls.securityProtocolOptions, secIdentity)
+        sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv13)
+        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        let ready = AsyncStream<Void>.makeStream()
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { ready.continuation.finish() }
+            if case .failed = state { ready.continuation.finish() }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { return }
+            connection.start(queue: self.queue)
+            Task { await self.serve(connection) }
+        }
+        listener.start(queue: queue)
+        for await _ in ready.stream {}
+    }
+
+    deinit {
+        listener.cancel()
+    }
+
+    func stop() {
+        listener.cancel()
+    }
+
+    func onEvents(_ script: @escaping @Sendable (Int, [String: String], EventSocket) async -> Void)
+    {
+        events.withLock { $0 = script }
+    }
+
+    func register(_ key: any PhoneKey) {
+        state.withLock { $0.phones[key.phoneId] = key.publicKeyBase64 }
+    }
+
+    /// Ends every session, as a daemon restart or expiry would.
+    func endSessions() {
+        state.withLock { $0.tokens.removeAll() }
+    }
+
+    // MARK: TLS identity
+
+    enum FakeError: Error { case identity }
+
+    static func identity() throws -> (SecIdentity, SecCertificate) {
+        let file = URL(filePath: #filePath).deletingLastPathComponent()
+            .appending(path: "Resources/fake-companion.p12")
+        let options: [CFString: Any] = [
+            kSecImportExportPassphrase: "test", kSecImportToMemoryOnly: kCFBooleanTrue as Any,
+        ]
+        var items: CFArray?
+        let status = SecPKCS12Import(
+            try Data(contentsOf: file) as CFData, options as CFDictionary, &items)
+        guard status == errSecSuccess,
+            let first = (items as? [[CFString: Any]])?.first,
+            let found = first[kSecImportItemIdentity]
+        else { throw FakeError.identity }
+        // A CF type: `as?` cannot fail, and the import gives an identity here.
+        // swift-format-ignore: NeverForceUnwrap
+        let identity = found as! SecIdentity
+        var certificate: SecCertificate?
+        SecIdentityCopyCertificate(identity, &certificate)
+        guard let certificate else { throw FakeError.identity }
+        return (identity, certificate)
+    }
+
+    // MARK: HTTP
+
+    struct Request {
+        var method: String
+        var path: String
+        var query: [String: String]
+        var headers: [String: String]
+        var body: Data
+    }
+
+    private func serve(_ connection: NWConnection) async {
+        guard let request = await Self.read(connection) else {
+            connection.cancel()
+            return
+        }
+        state.withLock { $0.requests.append("\(request.method) \(request.path)") }
+        if request.headers["upgrade"]?.lowercased() == "websocket" {
+            await upgrade(connection, request)
+            return
+        }
+        let (status, body) = route(request)
+        await Self.write(connection, Self.response(status, body))
+        connection.cancel()
+    }
+
+    private func route(_ request: Request) -> (Int, Any) {
+        switch (request.method, request.path) {
+        case ("GET", "/v1/hello"):
+            return (
+                200,
+                [
+                    "name": "tempest-companion", "version": "", "apiVersions": ["v1"],
+                    "features": ["worktrees", "agents", "events", "pairing"],
+                ]
+            )
+        case ("POST", "/v1/auth/challenge"):
+            let challenge = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+                .base64EncodedString()
+            state.withLock {
+                $0.challenges.insert(challenge)
+                $0.challengesIssued += 1
+            }
+            return (200, ["challenge": challenge, "expiresIn": 60])
+        case ("POST", "/v1/auth/session"):
+            return openSession(request.body)
+        case ("POST", "/v1/pair"):
+            return pair(request.body)
+        default:
+            guard authorized(request) else {
+                return Self.error(401, "unauthorized")
+            }
+            if request.method == "GET" && request.path == "/v1/agents" {
+                let agents = state.withLock { $0.agents }
+                let encoded = (try? JSONEncoder().encode(AgentList(agents: agents))) ?? Data()
+                return (200, (try? JSONSerialization.jsonObject(with: encoded)) ?? [:])
+            }
+            return Self.error(404, "not_found")
+        }
+    }
+
+    private func authorized(_ request: Request) -> Bool {
+        let header = request.headers["authorization"] ?? ""
+        guard header.hasPrefix("Bearer ") else { return false }
+        let token = String(header.dropFirst("Bearer ".count))
+        return state.withLock { !$0.alwaysUnauthorized && $0.tokens.contains(token) }
+    }
+
+    private func openSession(_ body: Data) -> (Int, Any) {
+        guard let request = try? JSONDecoder().decode(SessionRequest.self, from: body) else {
+            return Self.error(400, "bad_request")
+        }
+        return state.withLock { state in
+            guard state.challenges.remove(request.challenge) != nil else {
+                return Self.error(401, "unauthorized")
+            }
+            guard let publicKey = state.phones[request.phoneId] else {
+                return Self.error(401, "not_paired")
+            }
+            let message = Signing.authMessage(
+                fingerprint: fingerprint, phoneId: request.phoneId, challenge: request.challenge)
+            guard
+                Signing.verify(signature: request.signature, message: message, publicKey: publicKey)
+            else { return Self.error(401, "unauthorized") }
+            let token = UUID().uuidString
+            state.tokens.insert(token)
+            state.sessionsIssued += 1
+            return (200, ["token": token, "expiresIn": state.sessionLifetime])
+        }
+    }
+
+    private func pair(_ body: Data) -> (Int, Any) {
+        guard let request = try? JSONDecoder().decode(PairRequest.self, from: body),
+            let point = Data(base64Encoded: request.publicKey)
+        else { return Self.error(400, "bad_request") }
+        let message = Signing.pairMessage(
+            fingerprint: fingerprint, code: request.code, publicKey: request.publicKey)
+        guard
+            Signing.verify(
+                signature: request.signature, message: message, publicKey: request.publicKey)
+        else { return Self.error(400, "bad_request") }
+        guard request.code == Self.code else { return Self.error(403, "pairing_closed") }
+        let phoneId = Signing.phoneId(publicKeyX963: point)
+        return state.withLock { state in
+            switch state.pairing {
+            case .deny: return Self.error(403, "approval_denied")
+            case .allow:
+                state.phones[phoneId] = request.publicKey
+                return (200, ["phoneId": phoneId, "pairedAt": 1_796_000_000_000])
+            }
+        }
+    }
+
+    static let code = String(repeating: "5a", count: 16)
+
+    static func error(_ status: Int, _ kind: String) -> (Int, Any) {
+        (status, ["error": ["kind": kind, "message": "fake: \(kind)"]])
+    }
+
+    static func response(_ status: Int, _ body: Any) -> Data {
+        let json = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
+        var head = "HTTP/1.1 \(status) Fake\r\nContent-Type: application/json\r\n"
+        head += "Content-Length: \(json.count)\r\nConnection: close\r\n\r\n"
+        return Data(head.utf8) + json
+    }
+
+    static func read(_ connection: NWConnection) async -> Request? {
+        var buffer = Data()
+        while true {
+            if let end = buffer.range(of: Data("\r\n\r\n".utf8)) {
+                let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self)
+                var lines = head.components(separatedBy: "\r\n")
+                let first = lines.removeFirst().split(separator: " ")
+                guard first.count >= 2 else { return nil }
+                var headers: [String: String] = [:]
+                for line in lines {
+                    guard let colon = line.firstIndex(of: ":") else { continue }
+                    headers[line[..<colon].lowercased()] =
+                        line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                }
+                let length = Int(headers["content-length"] ?? "0") ?? 0
+                var body = Data(buffer[end.upperBound...])
+                while body.count < length {
+                    guard let more = await receive(connection) else { return nil }
+                    body += more
+                }
+                let target = URLComponents(string: String(first[1]))
+                var query: [String: String] = [:]
+                for item in target?.queryItems ?? [] { query[item.name] = item.value ?? "" }
+                return Request(
+                    method: String(first[0]), path: target?.path ?? "", query: query,
+                    headers: headers, body: body)
+            }
+            guard let more = await receive(connection) else { return nil }
+            buffer += more
+        }
+    }
+
+    static func receive(_ connection: NWConnection) async -> Data? {
+        await withCheckedContinuation { continuation in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) {
+                data, _, done, error in
+                if let data, !data.isEmpty {
+                    continuation.resume(returning: data)
+                } else {
+                    _ = (done, error)
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    static func write(_ connection: NWConnection, _ data: Data) async {
+        await withCheckedContinuation { continuation in
+            connection.send(
+                content: data, completion: .contentProcessed { _ in continuation.resume() })
+        }
+    }
+
+    // MARK: WebSocket
+
+    private func upgrade(_ connection: NWConnection, _ request: Request) async {
+        guard request.path == "/v1/events", authorized(request) else {
+            let (status, body) = Self.error(401, "unauthorized")
+            await Self.write(connection, Self.response(status, body))
+            connection.cancel()
+            return
+        }
+        let index = state.withLock { state in
+            state.eventConnections.append(
+                request.query.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+                    .joined(separator: "&"))
+            return state.eventConnections.count - 1
+        }
+        if request.query["epoch"] == "refuse" {
+            let (status, body) = Self.error(400, "bad_request")
+            await Self.write(connection, Self.response(status, body))
+            connection.cancel()
+            return
+        }
+        let key = request.headers["sec-websocket-key"] ?? ""
+        let accept = Data(
+            Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))
+        ).base64EncodedString()
+        let head =
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            + "Sec-WebSocket-Accept: \(accept)\r\n\r\n"
+        await Self.write(connection, Data(head.utf8))
+        let socket = EventSocket(connection: connection)
+        if let script = events.withLock({ $0 }) {
+            await script(index, request.query, socket)
+        }
+    }
+}
+
+/// The server side of one events WebSocket.
+struct EventSocket: Sendable {
+    let connection: NWConnection
+
+    func send(_ json: String) async {
+        await FakeCompanion.write(connection, Self.frame(opcode: 0x1, Data(json.utf8)))
+    }
+
+    func send(_ event: Event) async {
+        let data = (try? JSONEncoder().encode(event)) ?? Data()
+        await send(String(decoding: data, as: UTF8.self))
+    }
+
+    /// A close frame with `code`, then the connection ends.
+    func close(_ code: UInt16) async {
+        await FakeCompanion.write(
+            connection, Self.frame(opcode: 0x8, Data([UInt8(code >> 8), UInt8(code & 0xff)])))
+        try? await Task.sleep(for: .milliseconds(100))
+        connection.cancel()
+    }
+
+    /// Drop the connection with no close frame, as a network failure would.
+    func drop() {
+        connection.cancel()
+    }
+
+    /// Hold the connection open until the client goes away.
+    func hold() async {
+        while await FakeCompanion.receive(connection) != nil {}
+    }
+
+    static func frame(opcode: UInt8, _ payload: Data) -> Data {
+        var frame = Data([0x80 | opcode])
+        if payload.count < 126 {
+            frame.append(UInt8(payload.count))
+        } else if payload.count < 65536 {
+            frame.append(126)
+            frame.append(UInt8(payload.count >> 8))
+            frame.append(UInt8(payload.count & 0xff))
+        } else {
+            frame.append(127)
+            for shift in stride(from: 56, through: 0, by: -8) {
+                frame.append(UInt8((UInt64(payload.count) >> UInt64(shift)) & 0xff))
+            }
+        }
+        return frame + payload
+    }
+}

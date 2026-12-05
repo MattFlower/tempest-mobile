@@ -18,8 +18,13 @@ down any decision it made.
 - `ios/Packages/TempestKit/`: a Swift package with no UI: the API client,
   models, pairing, keys. It builds for macOS too, so `swift test` runs
   without a Simulator.
-  - `Contract/`: the companion API's schema and fixtures, vendored from
-    tempest3 at a pinned Tempest version (session 5 onwards).
+  - `Contract/`: the companion API's schema (`v1.json`) and fixtures
+    (`fixtures/`), vendored from tempest3 at a pinned commit; its README
+    names the commit and Tempest version. Tests read it from the source
+    tree.
+  - `Sources/TempestKit/`: `Contract/` (the API's Codable types),
+    `Keys/` (the phone's keys and the Keychain), `Client/`
+    (`CompanionClient`, pinning, pairing, Bonjour).
 - `.swift-format`: formatting rules for all Swift here.
 - `.github/workflows/ci.yml`: builds the app for the Simulator and runs
   `swift test` on a macOS runner.
@@ -41,6 +46,35 @@ xcodebuild -project ios/Tempest.xcodeproj -scheme Tempest \
 xcrun swift-format format --in-place --recursive ios
 xcrun swift-format lint --strict --recursive ios
 ```
+
+### Updating the vendored contract
+
+Like upgrading a dependency, and only on purpose:
+
+1. Pick a tempest3 commit (a release, or the commit a daemon session
+   merged). Copy `crates/tempest-companion/schema/v1.json` and every file
+   in `schema/fixtures/` from that commit (`git -C ../tempest3 show
+   <commit>:<path>`) over `Contract/`, deleting fixtures it no longer has.
+2. Record the commit, the Tempest version (tempest3's `Cargo.toml`) and
+   the date in `Contract/README.md`.
+3. `swift test`. A new fixture name must be mapped in
+   `ContractTests.decode`, and a new schema definition listed in
+   `everySchemaDefinitionHasAType`, with a Swift type that keeps rule 2.
+4. Commit the contract update on its own.
+
+### Integration tests
+
+The third level runs against a real daemon and is skipped without one:
+
+```sh
+(cd ../tempest3 && cargo build -p tempest-companion)
+(cd ios/Packages/TempestKit && \
+  TEMPEST_COMPANION_BIN=$PWD/../../../../tempest3/target/debug/tempest-companion swift test)
+```
+
+It needs `hc` on `PATH`, and starts its own hc session and daemon on a
+free loopback port under `/tmp/tkq-*`, stopping both afterwards. It never
+touches the `tempest` or `tempest3-dev` sessions or ports 7419 and 7420.
 
 Package versions are pinned in
 `ios/Tempest.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`,
@@ -69,6 +103,17 @@ xcrun simctl shutdown "iPhone 18 Pro"
 
 If no iOS Simulator runtime is installed, `xcodebuild -downloadPlatform iOS`
 fetches one (about 8 GB).
+
+The build above has signing off, so the app has no Keychain access in the
+Simulator (`-34018`). To run it there, build it signed ad hoc instead:
+`CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=` in place of
+`CODE_SIGNING_ALLOWED=NO` (and a separate `-derivedDataPath`).
+
+The Simulator has no camera. Debug builds take launch arguments instead:
+`-TempestPairingCode '<the QR code's JSON>'` pairs as if it were scanned,
+`-TempestOpenPairing YES` opens the scanner, and `-TempestOpenMac YES`
+opens the first paired Mac. Pair only with a scratch daemon (as the
+integration tests run one), never the real `tempest` session.
 
 The device does not need the Simulator app open to take a screenshot. Put
 screenshots in the session's scratch directory, not the repository. Like

@@ -11,6 +11,9 @@ let package = Package(
     ],
     targets: [
         .target(name: "TempestKit"),
-        .testTarget(name: "TempestKitTests", dependencies: ["TempestKit"]),
+        // Tests read Contract/ and Resources/ from the source tree (#filePath),
+        // so nothing is copied into a bundle.
+        .testTarget(
+            name: "TempestKitTests", dependencies: ["TempestKit"], exclude: ["Resources"]),
     ]
 )

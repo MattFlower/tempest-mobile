@@ -1,0 +1,289 @@
+import CryptoKit
+import Foundation
+import Testing
+
+@testable import TempestKit
+
+/// Level 1 (CLAUDE.md rule 6): the vendored contract, with no network.
+enum Contract {
+    static let folder = URL(filePath: #filePath)
+        .deletingLastPathComponent()  // TempestKitTests
+        .deletingLastPathComponent()  // Tests
+        .deletingLastPathComponent()  // TempestKit
+        .appending(path: "Contract")
+
+    static var fixtures: [URL] {
+        let names =
+            (try? FileManager.default.contentsOfDirectory(
+                at: folder.appending(path: "fixtures"), includingPropertiesForKeys: nil)) ?? []
+        return names.filter { $0.pathExtension == "json" }.sorted { $0.path < $1.path }
+    }
+
+    static func data(_ name: String) throws -> Data {
+        try Data(contentsOf: folder.appending(path: "fixtures").appending(path: name))
+    }
+}
+
+/// `vector-pair.json` and `vector-auth.json`.
+struct Vector: Decodable {
+    var fingerprint: String
+    var code: String?
+    var publicKey: String
+    var phoneId: String
+    var checkDigits: String?
+    var challenge: String?
+    var message: String
+    var signature: String
+}
+
+struct ContractTests {
+    /// Decodes `data` as the type its file name says, checking that what
+    /// it holds is known to this build (no `unknown` cases): these are the
+    /// daemon's own recordings.
+    static func decode(_ name: String, _ data: Data) throws {
+        let decoder = JSONDecoder()
+        switch name {
+        case "agents.json":
+            let list = try decoder.decode(AgentList.self, from: data)
+            #expect(!list.agents.isEmpty)
+            for agent in list.agents { expectKnown(agent) }
+        case "worktrees.json":
+            let list = try decoder.decode(WorktreeList.self, from: data)
+            #expect(list.worktrees.allSatisfy { isKnown($0.status) })
+        case "hello.json":
+            let hello = try decoder.decode(Hello.self, from: data)
+            #expect(hello.servesThisAPI)
+            #expect(hello.supports(.events))
+        case "pair-request.json": _ = try decoder.decode(PairRequest.self, from: data)
+        case "pair-reply.json": _ = try decoder.decode(PairReply.self, from: data)
+        case "auth-challenge.json": _ = try decoder.decode(ChallengeReply.self, from: data)
+        case "auth-session.json": _ = try decoder.decode(SessionReply.self, from: data)
+        case "auth-session-request.json": _ = try decoder.decode(SessionRequest.self, from: data)
+        case "pairing-code.json":
+            _ = try decoder.decode(PairingCode.self, from: data)
+            #expect(PairingCode(scanned: String(decoding: data, as: UTF8.self)) != nil)
+        case _ where name.hasPrefix("vector-"):
+            _ = try decoder.decode(Vector.self, from: data)
+        case _ where name.hasPrefix("error-"):
+            let reply = try decoder.decode(ErrorReply.self, from: data)
+            if case .unknown(let raw) = reply.error.kind {
+                Issue.record("\(name): unknown error kind \(raw)")
+            }
+        case _ where name.hasPrefix("event-"):
+            let event = try decoder.decode(Event.self, from: data)
+            switch event {
+            case .unknown(let type): Issue.record("\(name): unknown event type \(type)")
+            case .agent(_, let agent): expectKnown(agent)
+            case .snapshot(_, _, let worktrees, let agents):
+                agents.forEach(expectKnown)
+                #expect(worktrees.allSatisfy { isKnown($0.status) })
+            case .worktrees(_, let worktrees):
+                #expect(worktrees.allSatisfy { isKnown($0.status) })
+            case .agentRemoved, .heartbeat: break
+            }
+        default:
+            Issue.record("\(name): no type for this fixture. Add it to ContractTests.decode.")
+        }
+    }
+
+    static func isKnown(_ status: AgentStatus?) -> Bool {
+        if case .unknown = status { return false }
+        return true
+    }
+
+    static func expectKnown(_ agent: Agent) {
+        #expect(isKnown(agent.status), "\(agent.status)")
+        if case .unknown(let kind) = agent.kind { Issue.record("unknown agent kind \(kind)") }
+    }
+
+    @Test func thereAreFixtures() {
+        #expect(Contract.fixtures.count >= 25)
+    }
+
+    @Test(arguments: Contract.fixtures)
+    func everyFixtureDecodes(_ file: URL) throws {
+        try Self.decode(file.lastPathComponent, try Data(contentsOf: file))
+    }
+
+    /// Every type the schema defines has a Swift type here. A new
+    /// definition after an update fails this until it gets one.
+    @Test func everySchemaDefinitionHasAType() throws {
+        let schema = try JSONSerialization.jsonObject(
+            with: try Data(contentsOf: Contract.folder.appending(path: "v1.json")))
+        let defs = ((schema as? [String: Any])?["$defs"] as? [String: Any]) ?? [:]
+        let modelled: Set<String> = [
+            "Hello", "WorktreeList", "Worktree", "AgentStatus", "AgentList", "Agent",
+            "AgentKind", "Event", "ErrorReply", "ApiError", "PairingCode", "PairRequest",
+            "PairReply", "ChallengeReply", "SessionRequest", "SessionReply",
+        ]
+        #expect(Set(defs.keys) == modelled)
+    }
+
+    @Test func pairingVector() throws {
+        let vector = try JSONDecoder().decode(
+            Vector.self, from: try Contract.data("vector-pair.json"))
+        let code = try #require(vector.code)
+        let message = Signing.pairMessage(
+            fingerprint: vector.fingerprint, code: code, publicKey: vector.publicKey)
+        #expect(message == Data(vector.message.utf8))
+        let point = try #require(Data(base64Encoded: vector.publicKey))
+        #expect(point.count == 65)
+        #expect(Signing.phoneId(publicKeyX963: point) == vector.phoneId)
+        #expect(Signing.checkDigits(publicKeyBase64: vector.publicKey) == vector.checkDigits)
+        #expect(
+            Signing.verify(
+                signature: vector.signature, message: message, publicKey: vector.publicKey))
+        // The recorded request carries the same signature over the same message.
+        let request = try JSONDecoder().decode(
+            PairRequest.self, from: try Contract.data("pair-request.json"))
+        #expect(request.signature == vector.signature)
+        #expect(request.publicKey == vector.publicKey)
+        // And a tampered message does not verify.
+        var other = message
+        other.append(0x20)
+        #expect(
+            !Signing.verify(
+                signature: vector.signature, message: other, publicKey: vector.publicKey))
+    }
+
+    @Test func authVector() throws {
+        let vector = try JSONDecoder().decode(
+            Vector.self, from: try Contract.data("vector-auth.json"))
+        let challenge = try #require(vector.challenge)
+        let message = Signing.authMessage(
+            fingerprint: vector.fingerprint, phoneId: vector.phoneId, challenge: challenge)
+        #expect(message == Data(vector.message.utf8))
+        let point = try #require(Data(base64Encoded: vector.publicKey))
+        #expect(Signing.phoneId(publicKeyX963: point) == vector.phoneId)
+        #expect(
+            Signing.verify(
+                signature: vector.signature, message: message, publicKey: vector.publicKey))
+        // A pairing signature is never a session signature.
+        let pair = try JSONDecoder().decode(
+            Vector.self, from: try Contract.data("vector-pair.json"))
+        #expect(
+            !Signing.verify(
+                signature: pair.signature, message: message, publicKey: vector.publicKey))
+    }
+
+    /// A key of ours signs in the form the daemon checks: DER, verifiable
+    /// over the exact message, with a 65-byte X9.63 point.
+    @Test func ourSignaturesHaveTheDaemonsForm() throws {
+        let key = SoftwarePhoneKey()
+        #expect(key.publicKeyX963.count == 65 && key.publicKeyX963.first == 4)
+        #expect(key.phoneId.count == 32)
+        #expect(key.checkDigits.count == 6 && key.checkDigits.allSatisfy(\.isNumber))
+        let message = Signing.authMessage(
+            fingerprint: String(repeating: "ab", count: 32), phoneId: key.phoneId, challenge: "x")
+        let signature = try key.signature(for: message)
+        #expect(signature.first == 0x30, "ASN.1 DER sequence")
+        #expect(
+            Signing.verify(
+                signature: signature.base64EncodedString(), message: message,
+                publicKey: key.publicKeyBase64))
+    }
+
+    @Test func checkDigitsKeepLeadingZeros() {
+        // Search a few keys for one whose number is below 100 000.
+        let padded = (0..<2000).lazy.map { "key\($0)" }
+            .map { Signing.checkDigits(publicKeyBase64: $0) }
+            .first { $0.hasPrefix("0") }
+        #expect(padded?.count == 6)
+    }
+}
+
+/// Unknown fields, values and event types never fail decoding.
+struct ToleranceTests {
+    @Test func unknownFieldsAndValuesDecode() throws {
+        let json = """
+            { "id": "a", "kind": "jules", "label": "L", "status": "compacting",
+              "worktreePath": "/w", "colour": "teal", "needs": "telepathy" }
+            """
+        let agent = try JSONDecoder().decode(Agent.self, from: Data(json.utf8))
+        #expect(agent.kind == .unknown("jules"))
+        #expect(agent.status == .unknown("compacting"))
+        #expect(agent.needs == "telepathy")
+    }
+
+    @Test func unknownEventTypeDecodesAsUnknown() throws {
+        let json = #"{ "type": "terminalOutput", "seq": 3, "bytes": "AAA=" }"#
+        let event = try JSONDecoder().decode(Event.self, from: Data(json.utf8))
+        #expect(event == .unknown(type: "terminalOutput"))
+        #expect(event.seq == nil)
+    }
+
+    @Test func unknownErrorKindIsHandledAsInternal() throws {
+        let json = #"{ "error": { "kind": "solar_flare", "message": "?" } }"#
+        let reply = try JSONDecoder().decode(ErrorReply.self, from: Data(json.utf8))
+        #expect(reply.error.kind == .unknown("solar_flare"))
+        #expect(reply.error.kind.handledAs == .internal)
+    }
+
+    @Test func helloGatesOnFeaturesNotVersions() throws {
+        let json =
+            #"{ "name": "tempest-companion", "version": "", "apiVersions": ["v1", "v2"], "features": ["agents", "teleport"], "extra": 1 }"#
+        let hello = try JSONDecoder().decode(Hello.self, from: Data(json.utf8))
+        #expect(hello.servesThisAPI)
+        #expect(hello.supports(.agents))
+        #expect(!hello.supports(.events))
+        #expect(hello.supports(Feature(rawValue: "teleport")))
+        let old = Hello(
+            name: "tempest-companion", version: "9.0.0", apiVersions: ["v2"], features: [])
+        #expect(!old.servesThisAPI)
+    }
+
+    @Test(arguments: [
+        #"{"tempest":2,"name":"M","addresses":[],"port":7419,"fingerprint":"\#(String(repeating: "a", count: 64))","code":"\#(String(repeating: "b", count: 32))"}"#,
+        #"{"tempest":1,"name":"M","addresses":[],"port":7419,"fingerprint":"short","code":"\#(String(repeating: "b", count: 32))"}"#,
+        #"{"tempest":1,"name":"M","addresses":[],"port":7419,"fingerprint":"\#(String(repeating: "A", count: 64))","code":"\#(String(repeating: "b", count: 32))"}"#,
+        "https://example.com/pair",
+        "tempest://pair?code=1",
+        "{}",
+    ])
+    func onlyTempestPairingCodesAreAccepted(_ text: String) {
+        #expect(PairingCode(scanned: text) == nil)
+    }
+
+    @Test func liveStateAppliesEventsInOrder() {
+        var state = LiveState()
+        let agent = Agent(id: "a", kind: .claude, label: "A", status: .idle, worktreePath: "/w")
+        state.apply(.snapshot(seq: 1, epoch: "e", worktrees: [], agents: [agent]))
+        var working = agent
+        working.status = .working
+        state.apply(.agent(seq: 2, agent: working))
+        let other = Agent(
+            id: "b", kind: .unknown("x"), label: "B", status: .exited, worktreePath: "/w")
+        state.apply(.agent(seq: 3, agent: other))
+        #expect(state.agents.map(\.status) == [.working, .exited])
+        state.apply(.agentRemoved(seq: 4, id: "a"))
+        #expect(state.agents.map(\.id) == ["b"])
+        #expect((state.epoch, state.seq) == ("e", 4))
+        state.apply(.snapshot(seq: 9, epoch: "f", worktrees: [], agents: []))
+        #expect(state.agents.isEmpty && state.seq == 9)
+    }
+
+    @Test func macStoreKeepsMacsAndRemoveDeletesTheKey() throws {
+        let secrets = MemoryStore()
+        let vault = KeyVault(store: secrets, kind: .software)
+        let macs = MacStore(store: secrets, keys: vault)
+        let (reference, key) = try vault.make()
+        let mac = PairedMac(
+            name: "Studio", fingerprint: String(repeating: "c", count: 64), addresses: ["10.0.0.2"],
+            port: 7420, phoneId: key.phoneId, keyReference: reference, pairedAt: 1)
+        try macs.save(mac)
+        #expect(try macs.all() == [mac])
+        #expect(try vault.load(reference).publicKeyX963 == key.publicKeyX963)
+
+        // Pairing the same Mac again replaces it and drops the old key.
+        let (second, _) = try vault.make()
+        var again = mac
+        again.keyReference = second
+        try macs.save(again)
+        #expect(try macs.all() == [again])
+        #expect(throws: KeyError.notFound) { try vault.load(reference) }
+
+        try macs.remove(again)
+        #expect(try macs.all().isEmpty)
+        #expect(throws: KeyError.notFound) { try vault.load(second) }
+    }
+}

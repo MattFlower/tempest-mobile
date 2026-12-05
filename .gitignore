@@ -20,3 +20,6 @@ build/
 
 .DS_Store
 xcuserdata/
+
+# Written by `xcodegen generate` from project.yml (the target's `info:`).
+ios/App/Info.plist

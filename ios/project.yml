@@ -34,6 +34,19 @@ targets:
     dependencies:
       - package: TempestKit
       - package: SwiftTerm
+    # Merged with the keys Xcode generates. App/Info.plist is written by
+    # `xcodegen generate` from this and is not committed.
+    info:
+      path: App/Info.plist
+      properties:
+        NSCameraUsageDescription: >-
+          Tempest uses the camera to scan the pairing QR code your Mac shows in
+          Settings → Phone.
+        NSLocalNetworkUsageDescription: >-
+          Tempest connects to your Mac over your local network to show the agents
+          running there and let you answer them.
+        NSBonjourServices:
+          - _tempest._tcp
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.gotempest.Mobile

@@ -456,7 +456,7 @@ full design and threat model are in tempest3's `docs/companion-api.md`
   Network permission prompt (session 5). The Developer ID Keychain
   behaviour (session 13).
 
-#### Session 5: The client and pairing in the app [tempest-mobile]
+#### Session 5: The client and pairing in the app [tempest-mobile] — done 2026-12-04
 
 - Vendor the schema and fixtures; Codable types for them, with `unknown`
   cases; decode tests over every fixture.
@@ -469,12 +469,77 @@ full design and threat model are in tempest3's `docs/companion-api.md`
 
 Done: pair a real iPhone with this Mac and see the raw agent list arrive.
 
+Decisions made in session 5:
+- **The contract is vendored from tempest3 `1a32a9a` (Tempest 0.30.0).**
+  The schema and fixtures are identical at 0.33.0. `Contract/README.md`
+  names the commit; CLAUDE.md gives the steps for updating it.
+- **Keys:**
+  - One Secure Enclave P-256 key per paired Mac, made at pairing. Its
+    access is `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` with
+    `.privateKeyUsage` only.
+  - No biometry on each use. An optional Face ID lock on opening the app
+    is a session 12 item.
+  - The key's blob is a Keychain generic password (data protection
+    keychain, never synchronised). Removing a Mac, cancelling a pairing
+    or a failed pairing deletes it.
+  - A software key is used only in the Simulator and `swift test`.
+  - Because the key works only while the phone is unlocked, it can't
+    sign while the phone is locked. This matters for session 11.
+- **Paired Macs are Keychain JSON keyed by the certificate fingerprint:**
+  name, addresses, port, phone id, key reference and the last good
+  address. Several Macs are allowed.
+- **Choosing an address:**
+  - The client races `GET /v1/hello` across the candidates: the last good
+    address, then Bonjour's, then the QR code's.
+  - The pinned certificate decides, so a Bonjour answer from another Mac
+    is simply refused.
+  - The winner is remembered.
+  - Bonjour runs only while the app is active and has a paired Mac.
+- **Sessions:**
+  - A new session starts 60 s before the old one expires. Concurrent
+    callers share one sign-in.
+  - A `401` is retried once with a new session.
+  - Every failure becomes a typed `CompanionError` with a message for
+    the user.
+- **Events:**
+  - `events()` is an `AsyncStream` that resumes with `epoch` and `since`.
+  - It starts over from a snapshot on a gap in `seq`, on a heartbeat
+    ahead of it, or on a `400` to the resume.
+  - It handles close code 4401, a 45 s silence and backoff from 0.5 to
+    30 s.
+  - It ends on `not_paired`, and when `hello` doesn't serve this API.
+- **Features are gated on `hello`'s list:** events if offered, otherwise
+  polling the agent list; pairing only if `pairing` is offered.
+- **Tests at three levels:**
+  - every fixture decoded;
+  - the client against an in-process fake daemon with real TLS;
+  - a real `tempest-companion` on a scratch hc session, skipped without
+    `TEMPEST_COMPANION_BIN`.
+- **Building for the Simulator:** a Keychain needs an ad hoc signed build.
+  Debug builds take `-TempestPairingCode`, `-TempestOpenPairing` and
+  `-TempestOpenMac` in place of a camera. CLAUDE.md has the details.
+- **The real iPhone, 2026-12-04:**
+  - Tempest Dev (dev channel, port 7420) paired over the local network on
+    the first try.
+  - iOS showed the Local Network prompt during pairing. Its wording
+    wasn't noted; the app's text is `NSLocalNetworkUsageDescription` in
+    `project.yml`.
+  - The agent list arrived and matched `tempest agent list --all`.
+  - That list includes agents still running in the background with no
+    tab open on the Mac. `Agent` has no field to tell them apart, so how
+    to show them is for session 6, and it needs a contract change.
+- **Still open:**
+  - iOS names the phone generically (`UIDevice.name` is the model without
+    an entitlement).
+
 ### Phase B: features (both repositories)
 
 #### Session 6: The agent list
 
 - Daemon: whatever the list still lacks (status from `attention.rs`,
   unseen turns, SSH host terminals under their host folders).
+  Also a way to tell background agents (no tab open on the Mac) from
+  the rest; session 5 found that the phone shows them all alike.
 - App: worktrees with their agents and terminals, live; status dots that
   mean what the desktop sidebar's mean; a "Needs you" section at the top,
   the phone's version of ⌘⇧A; a clear "not connected" state and when it
@@ -599,6 +664,8 @@ Tempest itself closed.
   app icon from `tempest3/assets`.
 - Accessibility: Dynamic Type, VoiceOver labels for status dots,
   contrast. Haptics for sending and interrupting.
+- An optional Face ID lock on opening the app (session 5 chose no
+  biometry on each key use).
 
 #### Session 13: Release
 

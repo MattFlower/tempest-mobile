@@ -33,6 +33,8 @@ final class Scratch: @unchecked Sendable {
     let session: String
     let port: UInt16
     let companion: URL
+    /// A git repository Tempest lists, made by `addRepository()`.
+    private(set) var repo: String?
     private var daemon: Process?
     private var hcStarted = false
     private let environment: [String: String]
@@ -48,14 +50,113 @@ final class Scratch: @unchecked Sendable {
         var environment = ProcessInfo.processInfo.environment
         environment["XDG_STATE_HOME"] = dir.path
         environment["HC_SESSION"] = session
-        environment["TEMPEST_HC_SESSION"] = session
-        environment["TEMPEST_CONFIG_DIR"] = dir.appending(path: "data").path
         environment["XDG_RUNTIME_DIR"] = nil
         environment["HC_SOCKET"] = nil
+        // Run inside a terminal of Tempest's, the test would otherwise
+        // carry that terminal's ties to the real session.
+        for name in environment.keys
+        where name.hasPrefix("HC_TERMINAL") || name == "HC_SCOPE"
+            || (name.hasPrefix("TEMPEST_") && name != "TEMPEST_COMPANION_BIN")
+        {
+            environment[name] = nil
+        }
+        environment["TEMPEST_HC_SESSION"] = session
+        environment["TEMPEST_CONFIG_DIR"] = dir.appending(path: "data").path
         self.environment = environment
     }
 
     deinit { stop() }
+
+    /// What adding a repository in Tempest does: a git repository, listed
+    /// in the data folder's `repos.json`. Call before `start()`.
+    func addRepository(_ name: String = "demo-app") throws {
+        let folder = dir.appending(path: name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // The real path, as Tempest keeps it (`/private/tmp`, not `/tmp`).
+        let path = try #require(realpath(folder.path, nil).map { String(cString: $0) })
+        let git = "/usr/bin/git"
+        try #require(try run(git, ["-C", path, "init", "-q", "-b", "main"]) == 0)
+        try #require(
+            try run(
+                git,
+                [
+                    "-C", path, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit",
+                    "-q", "--allow-empty", "-m", "first",
+                ]) == 0)
+        let data = dir.appending(path: "data")
+        try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: [path]).write(
+            to: data.appending(path: "repos.json"))
+        repo = path
+    }
+
+    /// A stand-in coding agent: it reports its status as an agent's hooks
+    /// would (OSC 7501). It waits at its prompt until the file it is given
+    /// appears, then stops at a permission prompt, and goes back to work
+    /// when that is answered. The file makes the change on the Mac happen
+    /// at a known moment; `hc send` itself takes a second to return.
+    static let fakeAgent = #"""
+        #!/bin/sh
+        status() { printf '\033]7501;state=%s:app=claude\033\\' "$1"; }
+        status idle
+        while [ ! -e "$1" ]; do sleep 0.01; done
+        status blocked:kind=permission
+        IFS= read -r answer
+        status working
+        sleep 600
+        """#
+
+    /// What Tempest does to start a terminal in the repository: `hc run`
+    /// with Tempest's labels. Returns its hc address.
+    func startTerminal(id: String, kind: String, label: String, argv: [String]) throws -> String {
+        let repo = try #require(repo)
+        let hc = try #require(RealDaemon.hc)
+        let labels = [
+            "tempest=1", "tempest.terminal=\(id)", "tempest.kind=\(kind)",
+            "tempest.workspace=\(repo)", "tempest.label=\(label)",
+        ]
+        let out = try output(
+            hc,
+            ["run", "--json", "--bg", "--no-parent", "--cwd", repo]
+                + labels.flatMap { ["--label", $0] } + ["--"] + argv)
+        let json = try #require(
+            try JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any], "\(out)")
+        let address = (json["address"] as? String) ?? (json["terminal"] as? String)
+        return try #require(address, "no address in \(out)")
+    }
+
+    /// The stand-in agent, started as Claude. It asks for permission once
+    /// `trigger` exists.
+    func startAgent(id: String, label: String, trigger: URL) throws -> String {
+        let script = dir.appending(path: "fake-agent")
+        if !FileManager.default.fileExists(atPath: script.path) {
+            try #require(
+                FileManager.default.createFile(
+                    atPath: script.path, contents: Data(Self.fakeAgent.utf8),
+                    attributes: [.posixPermissions: 0o755]))
+        }
+        return try startTerminal(
+            id: id, kind: "claude", label: label, argv: [script.path, trigger.path])
+    }
+
+    /// What Tempest saves when its tabs change: here, one tab for each id.
+    func saveTabs(_ ids: [(id: String, kind: String, label: String)]) throws {
+        let repo = try #require(repo)
+        let tabs = ids.map { ["kind": $0.kind, "label": $0.label, "terminalId": $0.id] }
+        let state: [String: Any] = [
+            "version": 1,
+            "workspaces": [
+                repo: [
+                    "workspacePath": repo,
+                    "paneTree": [
+                        "type": "leaf", "pane": ["selectedTabIndex": 0, "tabs": tabs],
+                    ],
+                ]
+            ],
+        ]
+        try JSONSerialization.data(withJSONObject: state).write(
+            to: dir.appending(path: "data/session-state.json"), options: .atomic)
+    }
 
     func start() async throws {
         let hc = try #require(RealDaemon.hc)
@@ -84,8 +185,17 @@ final class Scratch: @unchecked Sendable {
 
     func stop() {
         if let daemon, daemon.isRunning {
+            // Never hang here: five seconds after SIGTERM, SIGKILL.
+            let asked = Date()
             daemon.terminate()
-            daemon.waitUntilExit()
+            while daemon.isRunning && Date().timeIntervalSince(asked) < 5 { usleep(20_000) }
+            if daemon.isRunning {
+                print("scratch: the daemon was still running 5 s after SIGTERM; killed it")
+                kill(daemon.processIdentifier, SIGKILL)
+                daemon.waitUntilExit()
+            } else if Date().timeIntervalSince(asked) > 1 {
+                print("scratch: the daemon took \(Date().timeIntervalSince(asked)) s to stop")
+            }
         }
         daemon = nil
         if hcStarted, let hc = RealDaemon.hc {
@@ -173,6 +283,21 @@ final class Scratch: @unchecked Sendable {
                 atPath: partial.path, contents: data, attributes: [.posixPermissions: 0o600]))
         _ = try FileManager.default.replaceItemAt(
             companion.appending(path: name), withItemAt: partial)
+    }
+
+    private func output(_ path: String, _ arguments: [String]) throws -> String {
+        let process = Process()
+        process.executableURL = URL(filePath: path)
+        process.arguments = arguments
+        process.environment = environment
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0, "\(arguments) failed")
+        return String(decoding: data, as: UTF8.self)
     }
 
     private func run(_ path: String, _ arguments: [String]) throws -> Int32 {
@@ -276,6 +401,107 @@ struct IntegrationTests {
         }
     }
 
+    /// Session 6's "done": start agents and terminals on the Mac, and the
+    /// phone's list follows within a second. Measured from just before the
+    /// change is made on the Mac to the view model showing it.
+    @MainActor @Test func theListFollowsTheMacWithinASecond() async throws {
+        let scratch = try Scratch()
+        defer { scratch.stop() }
+        try scratch.addRepository()
+        try await scratch.start()
+        let vault = KeyVault(store: MemoryStore(), kind: .software)
+        let (codeId, code) = try scratch.showCode()
+        let pairing = try Pairing(code: code, vault: vault)
+        async let allowed: Void = scratch.allow(codeId: codeId, phone: pairing.key)
+        let mac = try await pairing.complete(phoneName: "Integration phone")
+        try await allowed
+        let client = CompanionClient(
+            fingerprint: mac.fingerprint, endpoints: mac.pairedEndpoints,
+            key: try vault.load(mac.keyReference), configuration: .quick())
+        let hello = try await client.fetchHello()
+        #expect(hello.supports(.terminals))
+
+        // The phone's side: the stream, applied to the state the list is
+        // drawn from, as the app does.
+        let watcher = ListWatcher(hello: hello)
+        let following = Task { await watcher.follow(client.events()) }
+        defer { following.cancel() }
+        let repo = try #require(scratch.repo)
+        try await watcher.until("the repository listed", within: 20) {
+            $0.repos.first?.worktrees.first?.worktree?.path == repo
+        }
+
+        var timings: [(String, Duration)] = []
+        func timed(
+            _ what: String, change: () throws -> Void,
+            until wanted: @escaping @Sendable (AgentListModel) -> Bool
+        ) async throws {
+            let clock = ContinuousClock()
+            let start = clock.now
+            try change()
+            let made = clock.now - start
+            try await watcher.until(what, within: 5, wanted)
+            let total = clock.now - start
+            timings.append((what, total))
+            print("latency: \(what): \(total) (the change itself took \(made))")
+            #expect(total < .seconds(1), "\(what) took \(total)")
+        }
+
+        // A new agent, in the background until Tempest gives it a tab.
+        let trigger = scratch.dir.appending(path: "ask")
+        try await timed(
+            "a new agent",
+            change: { _ = try scratch.startAgent(id: "agent-1", label: "Worker", trigger: trigger) }
+        ) {
+            $0.item(id: "agent-1") != nil
+        }
+        let worker = try #require(watcher.list.item(id: "agent-1"))
+        #expect(worker.isAgent && worker.label == "Worker")
+        #expect(worker.background == .noTab, "no tab saved for it yet")
+        #expect(watcher.list.repos.first?.worktrees.first?.items.map(\.id) == ["agent-1"])
+
+        // A status change, through to "Needs you".
+        try await watcher.until("the agent at its prompt", within: 5) {
+            $0.item(id: "agent-1")?.dot == .idle
+        }
+        try await timed(
+            "a status change",
+            change: {
+                try #require(FileManager.default.createFile(atPath: trigger.path, contents: nil))
+            }
+        ) {
+            $0.needsYou.map(\.id) == ["agent-1"]
+        }
+        #expect(watcher.list.item(id: "agent-1")?.needs == "permission")
+        try await watcher.until("the worktree's dot", within: 2) {
+            $0.repos.first?.worktrees.first?.dot == .needsInput
+        }
+
+        // A new shell: a terminal, with no dot, since it reports nothing.
+        try await timed(
+            "a new shell",
+            change: {
+                _ = try scratch.startTerminal(
+                    id: "shell-1", kind: "shell", label: "Server", argv: ["/bin/sleep", "600"])
+            }
+        ) { $0.item(id: "shell-1") != nil }
+        let shell = try #require(watcher.list.item(id: "shell-1"))
+        #expect(shell.kind == .terminal("shell") && shell.dot == nil)
+
+        // Tempest opens a tab for the agent: no longer in the background.
+        try await timed(
+            "a tab opened",
+            change: {
+                try scratch.saveTabs([
+                    ("agent-1", "claude", "Worker"), ("shell-1", "shell", "Server"),
+                ])
+            }
+        ) { $0.item(id: "agent-1")?.background == nil && $0.item(id: "shell-1")?.background == nil }
+
+        let summary = timings.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
+        print("latency summary: \(summary)")
+    }
+
     @Test func aWrongCodeIsRefused() async throws {
         let scratch = try Scratch()
         defer { scratch.stop() }
@@ -291,5 +517,53 @@ struct IntegrationTests {
         }
         #expect(scratch.pairedPhones.isEmpty)
         #expect(throws: KeyError.notFound) { try vault.load(pairing.keyReference) }
+    }
+}
+
+/// Follows the stream as the app does, building the list's view model from
+/// each update, and waits for it to show something.
+@MainActor
+final class ListWatcher {
+    private(set) var state = LiveState()
+    private(set) var list: AgentListModel
+    private let hello: Hello
+    private var changed: [CheckedContinuation<Void, Never>] = []
+
+    init(hello: Hello) {
+        self.hello = hello
+        list = AgentListModel(LiveState(), hello: hello)
+    }
+
+    func follow(_ updates: AsyncStream<CompanionClient.StreamUpdate>) async {
+        for await update in updates {
+            guard case .event(let event) = update else { continue }
+            state.apply(event)
+            list = AgentListModel(state, hello: hello)
+            let waiting = changed
+            changed = []
+            waiting.forEach { $0.resume() }
+        }
+    }
+
+    func until(
+        _ what: String, within seconds: Double, _ wanted: @Sendable (AgentListModel) -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        let ticker = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+                let waiting = self.changed
+                self.changed = []
+                waiting.forEach { $0.resume() }
+            }
+        }
+        defer { ticker.cancel() }
+        while !wanted(list) {
+            if ContinuousClock.now > deadline {
+                Issue.record("timed out waiting for \(what); the list is \(list)")
+                throw TimedOut()
+            }
+            await withCheckedContinuation { changed.append($0) }
+        }
     }
 }

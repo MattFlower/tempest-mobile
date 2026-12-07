@@ -9,6 +9,10 @@ import UIKit
 final class AppModel {
     private(set) var connections: [MacConnection] = []
     private(set) var storeError: String?
+    /// The Mac whose list is shown, kept across launches.
+    var selectedID: String? {
+        didSet { UserDefaults.standard.set(selectedID, forKey: "SelectedMac") }
+    }
     let store: MacStore
     private var bonjour: Task<Void, Never>?
     private var active = false
@@ -16,6 +20,12 @@ final class AppModel {
     init(store: MacStore = MacStore(store: KeychainStore(), keys: .forThisDevice())) {
         self.store = store
         load()
+        selectedID = UserDefaults.standard.string(forKey: "SelectedMac")
+    }
+
+    /// The Mac to show: the one chosen, else the first.
+    var selected: MacConnection? {
+        connections.first { $0.id == selectedID } ?? connections.first
     }
 
     var vault: KeyVault { store.keys }
@@ -47,6 +57,7 @@ final class AppModel {
         }
         let connection = MacConnection(mac: mac, owner: self)
         connections.append(connection)
+        selectedID = connection.id
         if active { connection.start() }
         updateBonjour()
     }
@@ -54,8 +65,9 @@ final class AppModel {
     /// Forget a Mac and delete its key. The Mac still lists the phone until
     /// it is removed in Settings → Phone there too.
     func remove(_ connection: MacConnection) {
-        connection.stop()
+        // Out of the list first, so that stopping does not save it again.
         connections.removeAll { $0 === connection }
+        connection.stop()
         do {
             try store.remove(connection.mac)
         } catch {
@@ -67,6 +79,15 @@ final class AppModel {
     /// The Mac answered at a new address: remember it for next time.
     func remember(_ endpoint: Endpoint, for connection: MacConnection) {
         connection.mac.lastEndpoint = endpoint
+        try? store.save(connection.mac)
+    }
+
+    /// Keep when the Mac was last heard from, for the next launch.
+    func rememberLastSeen(of connection: MacConnection) {
+        guard let seen = connection.lastSeen, connection.mac.lastSeen != seen,
+            connections.contains(where: { $0 === connection })
+        else { return }
+        connection.mac.lastSeen = seen
         try? store.save(connection.mac)
     }
 
@@ -119,6 +140,9 @@ final class MacConnection: Identifiable {
     private(set) var link: Link = .idle
     private(set) var live = LiveState()
     private(set) var hello: Hello?
+    /// When the Mac was last heard from: any message on a connection, or
+    /// a list fetched. From the Keychain until the first connection.
+    private(set) var lastSeen: Date?
     private var client: CompanionClient?
     private var task: Task<Void, Never>?
     private weak var owner: AppModel?
@@ -126,12 +150,19 @@ final class MacConnection: Identifiable {
     init(mac: PairedMac, owner: AppModel) {
         self.id = mac.id
         self.mac = mac
+        self.lastSeen = mac.lastSeen
         self.owner = owner
     }
 
     var isConnected: Bool {
         if case .connected = link { return true }
         return false
+    }
+
+    /// The list to draw, from what the Mac has said. Only drawn while
+    /// connected: anything older is not shown as if it were live.
+    var list: AgentListModel {
+        AgentListModel(live, hello: hello)
     }
 
     func start() {
@@ -148,6 +179,8 @@ final class MacConnection: Identifiable {
             fingerprint: mac.fingerprint, endpoints: mac.pairedEndpoints, key: key,
             remembered: mac.lastEndpoint)
         self.client = client
+        // A new client starts from a snapshot; nothing from before is kept.
+        live = LiveState()
         link = .connecting
         let remember: @Sendable (Endpoint) -> Void = { [weak self] endpoint in
             Task { @MainActor in
@@ -165,6 +198,7 @@ final class MacConnection: Identifiable {
         task?.cancel()
         task = nil
         client = nil
+        owner?.rememberLastSeen(of: self)
         if case .refused = link { return }
         link = .idle
     }
@@ -175,8 +209,8 @@ final class MacConnection: Identifiable {
     }
 
     /// Follow the Mac. What it can do comes from `hello`'s features: the
-    /// event stream when it offers `events`, otherwise the agent list,
-    /// asked for now and then.
+    /// event stream when it offers `events`, otherwise the lists, asked
+    /// for now and then.
     private func run(_ client: CompanionClient) async {
         var hello: Hello?
         while !Task.isCancelled && hello == nil {
@@ -189,25 +223,37 @@ final class MacConnection: Identifiable {
             }
         }
         self.hello = hello
-        if hello?.supports(.events) == true {
+        guard let hello else { return }
+        if hello.supports(.events) {
             for await update in client.events() {
                 switch update {
                 case .connecting:
                     if !isConnected { link = .connecting }
                 case .connected(let endpoint):
                     link = .connected(endpoint)
+                    lastSeen = Date()
                 case .event(let event):
                     live.apply(event)
+                    lastSeen = Date()
                 case .heartbeat:
-                    break
+                    lastSeen = Date()
                 case .disconnected(let error):
                     show(error)
                 }
             }
-        } else if hello?.supports(.agents) == true {
+        } else if hello.supports(.agents) {
             while !Task.isCancelled {
                 do {
-                    live.agents = try await client.agents()
+                    var polled = LiveState()
+                    polled.agents = try await client.agents()
+                    if hello.supports(.worktrees) {
+                        polled.worktrees = try await client.worktrees()
+                    }
+                    if hello.supports(.terminals) {
+                        polled.terminals = try await client.terminals()
+                    }
+                    live = polled
+                    lastSeen = Date()
                     if let endpoint = await client.endpoint { link = .connected(endpoint) }
                 } catch {
                     show(CompanionError.from(error))
@@ -219,6 +265,7 @@ final class MacConnection: Identifiable {
     }
 
     private func show(_ error: CompanionError) {
+        if isConnected { owner?.rememberLastSeen(of: self) }
         let message = error.localizedDescription
         if error.kind == .notPaired || error == .apiNotServed {
             link = .refused(message)

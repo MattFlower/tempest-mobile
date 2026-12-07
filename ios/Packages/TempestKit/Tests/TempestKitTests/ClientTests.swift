@@ -364,6 +364,84 @@ struct ClientTests {
         #expect(fake.state.withLock { $0.eventConnections } == [""], "no reconnect was needed")
     }
 
+    /// Terminal events (Tempest 0.37) are applied in order with the rest,
+    /// count towards `seq`, and a gap in them asks for a snapshot.
+    @Test func terminalEventsArriveInOrder() async throws {
+        let shell = Terminal(id: "s1", label: "Server", status: .idle, worktreePath: "/w")
+        let finished = Terminal(
+            id: "s1", label: "Server", status: .exited, exitCode: 130, worktreePath: "/w")
+        let fake = try await FakeCompanion()
+        fake.onEvents { index, _, socket in
+            if index == 0 {
+                await socket.send(
+                    .snapshot(
+                        seq: 1, epoch: "e", worktrees: [], agents: [worker], terminals: [shell]))
+                await socket.send(.terminal(seq: 2, terminal: finished))
+                await socket.send(.agent(seq: 3, agent: withStatus(.working)))
+                await socket.send(.terminalRemoved(seq: 4, id: "s1"))
+                // Then a gap: 6 without 5.
+                await socket.send(
+                    .terminal(
+                        seq: 6,
+                        terminal: Terminal(id: "s2", label: "B", status: .idle, worktreePath: "/w"))
+                )
+                await socket.hold()
+            } else {
+                await socket.send(.snapshot(seq: 6, epoch: "e", worktrees: [], agents: []))
+                await socket.hold()
+            }
+        }
+        let (client, _) = paired(fake)
+        var updates = client.events().makeAsyncIterator()
+        var state = LiveState()
+        var seen: [Event] = []
+        for _ in 0..<4 {
+            if case .event(let event) = try await next(&updates, where: isEvent) {
+                seen.append(event)
+                state.apply(event)
+                if seen.count == 2 { #expect(state.terminals == [finished]) }
+            }
+        }
+        #expect(seen.map(\.seq) == [1, 2, 3, 4])
+        #expect(state.terminals.isEmpty && state.agents.map(\.status) == [.working])
+        let fresh = try await next(&updates, where: isEvent)
+        #expect(fresh == .event(.snapshot(seq: 6, epoch: "e", worktrees: [], agents: [])))
+        #expect(fake.state.withLock { $0.eventConnections } == ["", ""], "a gap starts over")
+    }
+
+    @Test func theTerminalListIsAskedForWhenOffered() async throws {
+        let fake = try await FakeCompanion()
+        let shell = Terminal(
+            id: "s1", label: "Server", status: .working, reportsStatus: true, worktreePath: "/w",
+            placement: .noTab)
+        fake.state.withLock { $0.terminals = [shell] }
+        let (client, _) = paired(fake)
+        #expect(try await client.fetchHello().supports(.terminals))
+        #expect(try await client.terminals() == [shell])
+        // A daemon without them answers not_found, as any unknown path.
+        fake.state.withLock { $0.features.removeAll { $0 == "terminals" } }
+        #expect(try await !client.fetchHello().supports(.terminals))
+        await #expect {
+            try await client.terminals()
+        } throws: { error in
+            (error as? CompanionError)?.kind == .notFound
+        }
+    }
+
+    @Test func heartbeatsAreReported() async throws {
+        let fake = try await FakeCompanion()
+        fake.onEvents { _, _, socket in
+            await socket.send(.snapshot(seq: 2, epoch: "e", worktrees: [], agents: []))
+            await socket.send(.heartbeat(seq: 2))
+            await socket.hold()
+        }
+        let (client, _) = paired(fake)
+        var updates = client.events().makeAsyncIterator()
+        _ = try await next(&updates, where: isEvent)
+        let beat = try await next(&updates) { $0 == .heartbeat }
+        #expect(beat == .heartbeat)
+    }
+
     @Test func aRemovedPhoneEndsTheStream() async throws {
         let fake = try await FakeCompanion()
         let (client, key) = paired(fake)

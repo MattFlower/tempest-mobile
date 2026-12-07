@@ -253,7 +253,7 @@ struct IntegrationTests {
 
         var updates = client.events().makeAsyncIterator()
         let first = try await next(&updates, within: 10, where: isEvent)
-        guard case .event(.snapshot(_, let epoch, _, let snapshotAgents)) = first else {
+        guard case .event(.snapshot(_, let epoch, _, let snapshotAgents, _)) = first else {
             Issue.record("expected a snapshot first, got \(first)")
             return
         }

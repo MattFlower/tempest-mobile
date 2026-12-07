@@ -198,6 +198,8 @@ final class MacConnection: Identifiable {
                     link = .connected(endpoint)
                 case .event(let event):
                     live.apply(event)
+                case .heartbeat:
+                    break
                 case .disconnected(let error):
                     show(error)
                 }

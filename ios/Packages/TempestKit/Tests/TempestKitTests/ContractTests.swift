@@ -49,11 +49,16 @@ struct ContractTests {
             for agent in list.agents { expectKnown(agent) }
         case "worktrees.json":
             let list = try decoder.decode(WorktreeList.self, from: data)
-            #expect(list.worktrees.allSatisfy { isKnown($0.status) })
+            list.worktrees.forEach(expectKnown)
+        case "terminals.json":
+            let list = try decoder.decode(TerminalList.self, from: data)
+            #expect(!list.terminals.isEmpty)
+            list.terminals.forEach(expectKnown)
         case "hello.json":
             let hello = try decoder.decode(Hello.self, from: data)
             #expect(hello.servesThisAPI)
             #expect(hello.supports(.events))
+            #expect(hello.supports(.terminals))
         case "pair-request.json": _ = try decoder.decode(PairRequest.self, from: data)
         case "pair-reply.json": _ = try decoder.decode(PairReply.self, from: data)
         case "auth-challenge.json": _ = try decoder.decode(ChallengeReply.self, from: data)
@@ -72,14 +77,16 @@ struct ContractTests {
         case _ where name.hasPrefix("event-"):
             let event = try decoder.decode(Event.self, from: data)
             switch event {
-            case .unknown(let type): Issue.record("\(name): unknown event type \(type)")
+            case .unknown(let type, _): Issue.record("\(name): unknown event type \(type)")
             case .agent(_, let agent): expectKnown(agent)
-            case .snapshot(_, _, let worktrees, let agents):
+            case .terminal(_, let terminal): expectKnown(terminal)
+            case .snapshot(_, _, let worktrees, let agents, let terminals):
                 agents.forEach(expectKnown)
-                #expect(worktrees.allSatisfy { isKnown($0.status) })
+                worktrees.forEach(expectKnown)
+                terminals.forEach(expectKnown)
             case .worktrees(_, let worktrees):
-                #expect(worktrees.allSatisfy { isKnown($0.status) })
-            case .agentRemoved, .heartbeat: break
+                worktrees.forEach(expectKnown)
+            case .agentRemoved, .terminalRemoved, .heartbeat: break
             }
         default:
             Issue.record("\(name): no type for this fixture. Add it to ContractTests.decode.")
@@ -91,13 +98,32 @@ struct ContractTests {
         return true
     }
 
+    static func isKnown(_ placement: Placement?) -> Bool {
+        if case .unknown = placement { return false }
+        return true
+    }
+
+    /// A 0.37 daemon's agent: known values, and the 0.37 fields present.
     static func expectKnown(_ agent: Agent) {
         #expect(isKnown(agent.status), "\(agent.status)")
         if case .unknown(let kind) = agent.kind { Issue.record("unknown agent kind \(kind)") }
+        #expect(isKnown(agent.placement), "\(String(describing: agent.placement))")
+        #expect(agent.reportsStatus != nil, "reportsStatus is sent from 0.37")
+    }
+
+    static func expectKnown(_ terminal: Terminal) {
+        #expect(isKnown(terminal.status), "\(terminal.status)")
+        #expect(isKnown(terminal.placement), "\(String(describing: terminal.placement))")
+    }
+
+    static func expectKnown(_ worktree: Worktree) {
+        #expect(isKnown(worktree.status) && isKnown(worktree.dot))
+        #expect(worktree.hasDot, "dot is sent from 0.37")
+        #expect(worktree.dot != .exited, "dot is never exited")
     }
 
     @Test func thereAreFixtures() {
-        #expect(Contract.fixtures.count >= 25)
+        #expect(Contract.fixtures.count >= 30)
     }
 
     @Test(arguments: Contract.fixtures)
@@ -114,7 +140,8 @@ struct ContractTests {
         let modelled: Set<String> = [
             "Hello", "WorktreeList", "Worktree", "AgentStatus", "AgentList", "Agent",
             "AgentKind", "Event", "ErrorReply", "ApiError", "PairingCode", "PairRequest",
-            "PairReply", "ChallengeReply", "SessionRequest", "SessionReply",
+            "PairReply", "ChallengeReply", "SessionRequest", "SessionReply", "Placement",
+            "TerminalList", "Terminal",
         ]
         #expect(Set(defs.keys) == modelled)
     }
@@ -203,13 +230,52 @@ struct ToleranceTests {
         #expect(agent.kind == .unknown("jules"))
         #expect(agent.status == .unknown("compacting"))
         #expect(agent.needs == "telepathy")
+        #expect(agent.placement == nil && agent.reportsStatus == nil && agent.exitCode == nil)
+    }
+
+    @Test func unknownPlacementIsHandledAsNoTab() throws {
+        let json = """
+            { "id": "t", "kind": "repl", "label": "R", "status": "idle", "reportsStatus": false,
+              "worktreePath": "/w", "placement": "floating" }
+            """
+        let terminal = try JSONDecoder().decode(Terminal.self, from: Data(json.utf8))
+        #expect(terminal.placement == .unknown("floating"))
+        #expect(terminal.placement?.handledAs == .noTab)
+        #expect(!terminal.isShell)
+    }
+
+    /// A worktree from a daemon before 0.37 has no `dot`, and the phone can
+    /// tell that from a `dot` of null.
+    @Test func aMissingDotIsToldFromANullOne() throws {
+        let old =
+            #"{ "id": "w", "name": "n", "path": "/w", "repoId": "r", "repoName": "R", "status": "working" }"#
+        let new =
+            #"{ "id": "w", "name": "n", "path": "/w", "repoId": "r", "repoName": "R", "status": "exited", "dot": null }"#
+        let before = try JSONDecoder().decode(Worktree.self, from: Data(old.utf8))
+        let after = try JSONDecoder().decode(Worktree.self, from: Data(new.utf8))
+        #expect(!before.hasDot && before.dot == nil && !before.hidden && before.host == nil)
+        #expect(after.hasDot && after.dot == nil)
+        // And it travels back the same way.
+        let again = try JSONDecoder().decode(
+            Worktree.self, from: try JSONEncoder().encode(before))
+        #expect(again == before)
+    }
+
+    /// A snapshot from a daemon before 0.37 has no `terminals`.
+    @Test func aSnapshotWithoutTerminalsDecodes() throws {
+        let json = #"{ "type": "snapshot", "seq": 1, "epoch": "e", "worktrees": [], "agents": [] }"#
+        let event = try JSONDecoder().decode(Event.self, from: Data(json.utf8))
+        #expect(event == .snapshot(seq: 1, epoch: "e", worktrees: [], agents: [], terminals: []))
     }
 
     @Test func unknownEventTypeDecodesAsUnknown() throws {
         let json = #"{ "type": "terminalOutput", "seq": 3, "bytes": "AAA=" }"#
         let event = try JSONDecoder().decode(Event.self, from: Data(json.utf8))
-        #expect(event == .unknown(type: "terminalOutput"))
-        #expect(event.seq == nil)
+        #expect(event == .unknown(type: "terminalOutput", seq: 3))
+        #expect(!event.isChange)
+        let unsequenced = try JSONDecoder().decode(
+            Event.self, from: Data(#"{ "type": "daemonState", "seq": "x" }"#.utf8))
+        #expect(unsequenced == .unknown(type: "daemonState", seq: nil))
     }
 
     @Test func unknownErrorKindIsHandledAsInternal() throws {
@@ -258,8 +324,17 @@ struct ToleranceTests {
         state.apply(.agentRemoved(seq: 4, id: "a"))
         #expect(state.agents.map(\.id) == ["b"])
         #expect((state.epoch, state.seq) == ("e", 4))
-        state.apply(.snapshot(seq: 9, epoch: "f", worktrees: [], agents: []))
-        #expect(state.agents.isEmpty && state.seq == 9)
+        let shell = Terminal(id: "s", label: "Shell", status: .idle, worktreePath: "/w")
+        state.apply(.terminal(seq: 5, terminal: shell))
+        #expect(state.terminals == [shell])
+        // An unknown change moves `seq` on only when it is the next one.
+        state.apply(.unknown(type: "future", seq: 6))
+        state.apply(.unknown(type: "future", seq: 9))
+        #expect(state.seq == 6)
+        state.apply(.terminalRemoved(seq: 7, id: "s"))
+        #expect(state.terminals.isEmpty && state.seq == 7)
+        state.apply(.snapshot(seq: 9, epoch: "f", worktrees: [], agents: [], terminals: [shell]))
+        #expect(state.agents.isEmpty && state.seq == 9 && state.terminals == [shell])
     }
 
     @Test func macStoreKeepsMacsAndRemoveDeletesTheKey() throws {

@@ -45,6 +45,8 @@ public struct Feature: RawRepresentable, Hashable, Sendable {
     public static let agents = Feature(rawValue: "agents")
     public static let events = Feature(rawValue: "events")
     public static let pairing = Feature(rawValue: "pairing")
+    /// `GET /v1/terminals`, and terminals in the events (Tempest 0.37).
+    public static let terminals = Feature(rawValue: "terminals")
 }
 
 /// Which coding agent it is. An unknown kind is drawn as a generic agent.
@@ -102,12 +104,21 @@ public struct Agent: Codable, Sendable, Equatable, Identifiable {
     public var host: String?
     public var parentId: String?
     public var createdAt: UInt64?
+    /// Whether a tab in Tempest shows it. Nil when the daemon could not
+    /// read the saved tabs, and from daemons before Tempest 0.37.
+    public var placement: Placement?
+    /// How its program ended, once `exited`, if known.
+    public var exitCode: Int32?
+    /// Whether it has reported a status since it started. The sidebar
+    /// draws no dot for one that has not. Nil from daemons before 0.37.
+    public var reportsStatus: Bool?
 
     public init(
         id: String, kind: AgentKind, label: String, status: AgentStatus, needs: String? = nil,
         statusSince: UInt64? = nil, worktreePath: String, worktreeId: String? = nil,
         worktreeName: String? = nil, host: String? = nil, parentId: String? = nil,
-        createdAt: UInt64? = nil
+        createdAt: UInt64? = nil, placement: Placement? = nil, exitCode: Int32? = nil,
+        reportsStatus: Bool? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -121,22 +132,132 @@ public struct Agent: Codable, Sendable, Equatable, Identifiable {
         self.host = host
         self.parentId = parentId
         self.createdAt = createdAt
+        self.placement = placement
+        self.exitCode = exitCode
+        self.reportsStatus = reportsStatus
     }
 }
 
-/// A worktree of one of Tempest's repositories.
-public struct Worktree: Codable, Sendable, Equatable, Identifiable {
+/// Whether Tempest's window has a tab for an agent or terminal, as its
+/// Session Manager says. An unknown value is treated as `noTab`.
+public enum Placement: Sendable, Hashable {
+    /// A tab shows it.
+    case inTab
+    /// Running in the background: no tab shows it, and Tempest gives it
+    /// one when its worktree is next opened.
+    case noTab
+    /// Nothing in Tempest can show it.
+    case orphaned
+    case unknown(String)
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "inTab": self = .inTab
+        case "noTab": self = .noTab
+        case "orphaned": self = .orphaned
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .inTab: "inTab"
+        case .noTab: "noTab"
+        case .orphaned: "orphaned"
+        case .unknown(let raw): raw
+        }
+    }
+
+    /// What to act on: an unknown value is handled as `noTab`.
+    public var handledAs: Placement {
+        if case .unknown = self { return .noTab }
+        return self
+    }
+}
+
+extension Placement: Codable {
+    public init(from decoder: any Decoder) throws {
+        self.init(rawValue: try decoder.singleValueContainer().decode(String.self))
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+/// A terminal of Tempest's that runs no coding agent: a shell, or a kind
+/// this daemon does not know as an agent (Tempest 0.37, feature
+/// `terminals`). Its id never names an agent.
+public struct Terminal: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    /// `shell`, or another word to show as a terminal.
+    public var kind: String
+    public var label: String
+    public var status: AgentStatus
+    /// Whether what runs in it has reported a status. The sidebar draws a
+    /// dot only for a terminal that has.
+    public var reportsStatus: Bool
+    public var statusSince: UInt64?
+    public var exitCode: Int32?
+    public var worktreePath: String
+    public var worktreeId: String?
+    public var worktreeName: String?
+    public var host: String?
+    public var createdAt: UInt64?
+    public var placement: Placement?
+
+    public init(
+        id: String, kind: String = "shell", label: String, status: AgentStatus,
+        reportsStatus: Bool = false, statusSince: UInt64? = nil, exitCode: Int32? = nil,
+        worktreePath: String, worktreeId: String? = nil, worktreeName: String? = nil,
+        host: String? = nil, createdAt: UInt64? = nil, placement: Placement? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.status = status
+        self.reportsStatus = reportsStatus
+        self.statusSince = statusSince
+        self.exitCode = exitCode
+        self.worktreePath = worktreePath
+        self.worktreeId = worktreeId
+        self.worktreeName = worktreeName
+        self.host = host
+        self.createdAt = createdAt
+        self.placement = placement
+    }
+
+    public var isShell: Bool { kind == "shell" }
+}
+
+/// A worktree of one of Tempest's repositories, or a folder on an SSH host.
+public struct Worktree: Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
     public var path: String
+    /// Where the sidebar lists it. For a folder on a host: a repository of
+    /// this Mac's, `ssh://host/repo-path`, or `ssh://host` for a plain folder.
     public var repoId: String
     public var repoName: String
-    /// One status for all its agents; nil when it has none.
+    /// One status for all its agents, exited ones included; nil when it has
+    /// none. Its meaning since Tempest 0.33; not quite the sidebar's dot.
     public var status: AgentStatus?
+    /// The sidebar's dot: over its running agents and terminals that
+    /// report, never `exited`; nil when none does. `idle` is drawn as nil.
+    public var dot: AgentStatus?
+    /// Whether the daemon sent `dot` at all. Daemons before Tempest 0.37
+    /// do not, and then the phone draws the dot from `status`.
+    public var hasDot: Bool
+    /// The machine, for a folder on an SSH host; nil on this Mac.
+    public var host: String?
+    /// Whether the user hid it from the sidebar.
+    public var hidden: Bool
 
     public init(
         id: String, name: String, path: String, repoId: String, repoName: String,
-        status: AgentStatus? = nil
+        status: AgentStatus? = nil, dot: AgentStatus? = nil, hasDot: Bool = true,
+        host: String? = nil, hidden: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -144,12 +265,54 @@ public struct Worktree: Codable, Sendable, Equatable, Identifiable {
         self.repoId = repoId
         self.repoName = repoName
         self.status = status
+        self.dot = dot
+        self.hasDot = hasDot
+        self.host = host
+        self.hidden = hidden
+    }
+}
+
+extension Worktree: Codable {
+    private enum Key: String, CodingKey {
+        case id, name, path, repoId, repoName, status, dot, host, hidden
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        path = try c.decode(String.self, forKey: .path)
+        repoId = try c.decode(String.self, forKey: .repoId)
+        repoName = try c.decode(String.self, forKey: .repoName)
+        status = try c.decodeIfPresent(AgentStatus.self, forKey: .status)
+        hasDot = c.contains(.dot)
+        dot = try c.decodeIfPresent(AgentStatus.self, forKey: .dot)
+        host = try c.decodeIfPresent(String.self, forKey: .host)
+        hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(path, forKey: .path)
+        try c.encode(repoId, forKey: .repoId)
+        try c.encode(repoName, forKey: .repoName)
+        try c.encode(status, forKey: .status)
+        if hasDot { try c.encode(dot, forKey: .dot) }
+        try c.encode(host, forKey: .host)
+        try c.encode(hidden, forKey: .hidden)
     }
 }
 
 /// `GET /v1/agents`.
 public struct AgentList: Codable, Sendable, Equatable {
     public var agents: [Agent]
+}
+
+/// `GET /v1/terminals`.
+public struct TerminalList: Codable, Sendable, Equatable {
+    public var terminals: [Terminal]
 }
 
 /// `GET /v1/worktrees`.
@@ -159,33 +322,43 @@ public struct WorktreeList: Codable, Sendable, Equatable {
 
 /// One message on `GET /v1/events`.
 public enum Event: Sendable, Equatable {
-    /// Everything as it is now; replaces all the client knew.
-    case snapshot(seq: UInt64, epoch: String, worktrees: [Worktree], agents: [Agent])
+    /// Everything as it is now; replaces all the client knew. `terminals`
+    /// is empty from daemons that do not offer them.
+    case snapshot(
+        seq: UInt64, epoch: String, worktrees: [Worktree], agents: [Agent],
+        terminals: [Terminal] = [])
     /// An agent appeared or changed.
     case agent(seq: UInt64, agent: Agent)
     /// An agent's terminal was removed.
     case agentRemoved(seq: UInt64, id: String)
     /// The worktree list, or a worktree's summary, changed.
     case worktrees(seq: UInt64, worktrees: [Worktree])
+    /// A terminal appeared or changed (Tempest 0.37).
+    case terminal(seq: UInt64, terminal: Terminal)
+    /// A terminal was removed (Tempest 0.37).
+    case terminalRemoved(seq: UInt64, id: String)
     /// Sent every 15 seconds with the last `seq`.
     case heartbeat(seq: UInt64)
-    /// A `type` this build does not know. Skipped by the stream.
-    case unknown(type: String)
+    /// A `type` this build does not know, and its `seq` if it has one. Not
+    /// applied; the stream counts it as a change when its `seq` is the
+    /// next one, so that it leaves no gap.
+    case unknown(type: String, seq: UInt64? = nil)
 
-    /// The sequence number, for every kind this build knows.
+    /// The sequence number, if it has one.
     public var seq: UInt64? {
         switch self {
-        case .snapshot(let seq, _, _, _), .agent(let seq, _), .agentRemoved(let seq, _),
-            .worktrees(let seq, _), .heartbeat(let seq):
+        case .snapshot(let seq, _, _, _, _), .agent(let seq, _), .agentRemoved(let seq, _),
+            .worktrees(let seq, _), .terminal(let seq, _), .terminalRemoved(let seq, _),
+            .heartbeat(let seq):
             seq
-        case .unknown: nil
+        case .unknown(_, let seq): seq
         }
     }
 
-    /// Whether it is a change, which takes a new `seq`.
+    /// Whether it is a change this build applies, which takes a new `seq`.
     public var isChange: Bool {
         switch self {
-        case .agent, .agentRemoved, .worktrees: true
+        case .agent, .agentRemoved, .worktrees, .terminal, .terminalRemoved: true
         case .snapshot, .heartbeat, .unknown: false
         }
     }
@@ -193,7 +366,7 @@ public enum Event: Sendable, Equatable {
 
 extension Event: Codable {
     private enum Key: String, CodingKey {
-        case type, seq, epoch, worktrees, agents, agent, id
+        case type, seq, epoch, worktrees, agents, terminals, agent, terminal, id
     }
 
     public init(from decoder: any Decoder) throws {
@@ -205,7 +378,8 @@ extension Event: Codable {
                 seq: try c.decode(UInt64.self, forKey: .seq),
                 epoch: try c.decode(String.self, forKey: .epoch),
                 worktrees: try c.decode([Worktree].self, forKey: .worktrees),
-                agents: try c.decode([Agent].self, forKey: .agents))
+                agents: try c.decode([Agent].self, forKey: .agents),
+                terminals: try c.decodeIfPresent([Terminal].self, forKey: .terminals) ?? [])
         case "agent":
             self = .agent(
                 seq: try c.decode(UInt64.self, forKey: .seq),
@@ -218,22 +392,31 @@ extension Event: Codable {
             self = .worktrees(
                 seq: try c.decode(UInt64.self, forKey: .seq),
                 worktrees: try c.decode([Worktree].self, forKey: .worktrees))
+        case "terminal":
+            self = .terminal(
+                seq: try c.decode(UInt64.self, forKey: .seq),
+                terminal: try c.decode(Terminal.self, forKey: .terminal))
+        case "terminalRemoved":
+            self = .terminalRemoved(
+                seq: try c.decode(UInt64.self, forKey: .seq),
+                id: try c.decode(String.self, forKey: .id))
         case "heartbeat":
             self = .heartbeat(seq: try c.decode(UInt64.self, forKey: .seq))
         default:
-            self = .unknown(type: type)
+            self = .unknown(type: type, seq: try? c.decodeIfPresent(UInt64.self, forKey: .seq))
         }
     }
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: Key.self)
         switch self {
-        case .snapshot(let seq, let epoch, let worktrees, let agents):
+        case .snapshot(let seq, let epoch, let worktrees, let agents, let terminals):
             try c.encode("snapshot", forKey: .type)
             try c.encode(seq, forKey: .seq)
             try c.encode(epoch, forKey: .epoch)
             try c.encode(worktrees, forKey: .worktrees)
             try c.encode(agents, forKey: .agents)
+            try c.encode(terminals, forKey: .terminals)
         case .agent(let seq, let agent):
             try c.encode("agent", forKey: .type)
             try c.encode(seq, forKey: .seq)
@@ -246,11 +429,20 @@ extension Event: Codable {
             try c.encode("worktrees", forKey: .type)
             try c.encode(seq, forKey: .seq)
             try c.encode(worktrees, forKey: .worktrees)
+        case .terminal(let seq, let terminal):
+            try c.encode("terminal", forKey: .type)
+            try c.encode(seq, forKey: .seq)
+            try c.encode(terminal, forKey: .terminal)
+        case .terminalRemoved(let seq, let id):
+            try c.encode("terminalRemoved", forKey: .type)
+            try c.encode(seq, forKey: .seq)
+            try c.encode(id, forKey: .id)
         case .heartbeat(let seq):
             try c.encode("heartbeat", forKey: .type)
             try c.encode(seq, forKey: .seq)
-        case .unknown(let type):
+        case .unknown(let type, let seq):
             try c.encode(type, forKey: .type)
+            try c.encodeIfPresent(seq, forKey: .seq)
         }
     }
 }

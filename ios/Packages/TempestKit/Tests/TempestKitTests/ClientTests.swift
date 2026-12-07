@@ -341,10 +341,12 @@ struct ClientTests {
         let fake = try await FakeCompanion()
         fake.onEvents { _, _, socket in
             await socket.send(.snapshot(seq: 1, epoch: "e", worktrees: [], agents: []))
+            // A change of a kind this build does not know takes seq 2, and
+            // a message with no seq takes none: neither leaves a gap.
             await socket.send(#"{"type":"terminalOutput","seq":2,"bytes":"AA=="}"#)
             await socket.send(#"{"type":"daemonState","connected":true}"#)
             await socket.send(
-                #"{"type":"agent","seq":2,"hue":"teal","agent":{"id":"x","kind":"jules","label":"J","status":"compacting","worktreePath":"/w","sparkle":1}}"#
+                #"{"type":"agent","seq":3,"hue":"teal","agent":{"id":"x","kind":"jules","label":"J","status":"compacting","worktreePath":"/w","sparkle":1}}"#
             )
             await socket.hold()
         }
@@ -356,7 +358,7 @@ struct ClientTests {
             Issue.record("expected an agent, got \(change)")
             return
         }
-        #expect(seq == 2)
+        #expect(seq == 3)
         #expect(agent.kind == .unknown("jules"))
         #expect(agent.status == .unknown("compacting"))
         #expect(fake.state.withLock { $0.eventConnections } == [""], "no reconnect was needed")

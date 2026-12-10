@@ -585,7 +585,8 @@ What the app half decided:
   about 0.14 s, a status change in 0.02 s, a new shell in 0.02 s, and a tab
   opened in 0.24 s (the daemon checks saved tabs every 250 ms).
 - **The real iPhone, 2026-12-09:** checked by the user against Tempest Dev
-  0.43.0, and the list worked. Unplugging the cable to the Mac left the
+  0.43.0, and the list worked, an SSH host's terminal included.
+  Unplugging the cable to the Mac left the
   app stuck on error -1004, which led to the `hello` fix above; with it,
   the app connects over Wi-Fi with the cable out.
 - **Still open, for tempest3:**

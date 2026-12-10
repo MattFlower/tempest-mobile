@@ -33,6 +33,9 @@ public struct PairedMac: Codable, Sendable, Equatable, Identifiable, Hashable {
     public var pairedAt: UInt64
     /// The address that last answered with the pinned certificate.
     public var lastEndpoint: Endpoint?
+    /// When the Mac was last heard from, kept for "last seen" across
+    /// launches. Saved when a connection ends, not on every message.
+    public var lastSeen: Date?
 
     public init(
         name: String, fingerprint: String, addresses: [String], port: UInt16, phoneId: String,

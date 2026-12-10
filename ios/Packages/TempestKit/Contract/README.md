@@ -7,9 +7,11 @@ whatever tempest3 has today.
 
 | | |
 |---|---|
-| tempest3 commit | `1a32a9a` (Merge pull request #40, companion pairing) |
-| Tempest version | 0.30.0 |
-| Vendored | 2026-12-03, session 5 |
+| tempest3 commit | `6616562` (Companion: everything the sidebar shows, PR #81) |
+| Tempest version | 0.36.0 (`Cargo.toml` at that commit; the API guide calls what it added "from 0.37", the release it goes into) |
+| Vendored | 2026-12-06, session 6 |
+
+Earlier: `1a32a9a` (Tempest 0.30.0), vendored 2026-12-03 in session 5.
 
 `swift test` decodes every file in `fixtures/` (a test walks the folder, so
 a new fixture is covered without a new test), and reproduces

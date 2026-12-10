@@ -29,6 +29,10 @@ final class FakeCompanion: Sendable {
         var requests: [String] = []
         var eventConnections: [String] = []
         var agents: [Agent] = []
+        var worktrees: [Worktree] = []
+        var terminals: [Terminal] = []
+        /// What `hello` offers.
+        var features = ["worktrees", "agents", "events", "pairing", "terminals"]
     }
 
     enum PairOutcome { case allow, deny }
@@ -149,7 +153,7 @@ final class FakeCompanion: Sendable {
                 200,
                 [
                     "name": "tempest-companion", "version": "", "apiVersions": ["v1"],
-                    "features": ["worktrees", "agents", "events", "pairing"],
+                    "features": state.withLock { $0.features },
                 ]
             )
         case ("POST", "/v1/auth/challenge"):
@@ -168,12 +172,19 @@ final class FakeCompanion: Sendable {
             guard authorized(request) else {
                 return Self.error(401, "unauthorized")
             }
-            if request.method == "GET" && request.path == "/v1/agents" {
-                let agents = state.withLock { $0.agents }
-                let encoded = (try? JSONEncoder().encode(AgentList(agents: agents))) ?? Data()
-                return (200, (try? JSONSerialization.jsonObject(with: encoded)) ?? [:])
+            let (agents, worktrees, terminals, features) = state.withLock {
+                ($0.agents, $0.worktrees, $0.terminals, $0.features)
             }
-            return Self.error(404, "not_found")
+            switch (request.method, request.path) {
+            case ("GET", "/v1/agents"):
+                return Self.json(AgentList(agents: agents))
+            case ("GET", "/v1/worktrees"):
+                return Self.json(WorktreeList(worktrees: worktrees))
+            case ("GET", "/v1/terminals") where features.contains("terminals"):
+                return Self.json(TerminalList(terminals: terminals))
+            default:
+                return Self.error(404, "not_found")
+            }
         }
     }
 
@@ -230,6 +241,11 @@ final class FakeCompanion: Sendable {
     }
 
     static let code = String(repeating: "5a", count: 16)
+
+    static func json(_ value: some Encodable) -> (Int, Any) {
+        let encoded = (try? JSONEncoder().encode(value)) ?? Data()
+        return (200, (try? JSONSerialization.jsonObject(with: encoded)) ?? [:])
+    }
 
     static func error(_ status: Int, _ kind: String) -> (Int, Any) {
         (status, ["error": ["kind": kind, "message": "fake: \(kind)"]])

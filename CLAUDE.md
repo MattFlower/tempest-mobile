@@ -111,8 +111,9 @@ Simulator (`-34018`). To run it there, build it signed ad hoc instead:
 
 The Simulator has no camera. Debug builds take launch arguments instead:
 `-TempestPairingCode '<the QR code's JSON>'` pairs as if it were scanned,
-`-TempestOpenPairing YES` opens the scanner, and `-TempestOpenMac YES`
-opens the first paired Mac. Pair only with a scratch daemon (as the
+`-TempestOpenPairing YES` opens the scanner, `-TempestOpenMac YES` shows
+the first paired Mac, and `-TempestScrollTo <repository or host>` scrolls
+the list there, for screenshots. Pair only with a scratch daemon (as the
 integration tests run one), never the real `tempest` session.
 
 The device does not need the Simulator app open to take a screenshot. Put

@@ -156,12 +156,23 @@ public actor CompanionClient {
 
     // MARK: Requests
 
-    /// `GET /v1/hello`, from the Mac in use, refreshing `hello`.
+    /// `GET /v1/hello`, from the Mac in use, refreshing `hello`. If that
+    /// address fails, the Mac is looked for again, once.
     public func fetchHello() async throws -> Hello {
         let found = try await connect()
-        let hello = try await fetchHello(at: found)
-        self.hello = hello
-        return hello
+        do {
+            let hello = try await fetchHello(at: found)
+            self.hello = hello
+            return hello
+        } catch  where !Task.isCancelled {
+            // The address stopped answering, or something else answers
+            // there now: look for the Mac again at every address.
+            if endpoint == found { endpoint = nil }
+            let next = try await probe()
+            let hello = try await fetchHello(at: next)
+            self.hello = hello
+            return hello
+        }
     }
 
     public func agents() async throws -> [Agent] {
@@ -170,6 +181,11 @@ public actor CompanionClient {
 
     public func worktrees() async throws -> [Worktree] {
         try await authorized(WorktreeList.self, "GET", "/v1/worktrees").worktrees
+    }
+
+    /// `GET /v1/terminals`, for a daemon that offers `terminals`.
+    public func terminals() async throws -> [Terminal] {
+        try await authorized(TerminalList.self, "GET", "/v1/terminals").terminals
     }
 
     /// One request with a session: opened first if need be, and opened
@@ -299,6 +315,8 @@ public actor CompanionClient {
         /// An event to apply, in order. Unknown kinds and repeats are
         /// already left out.
         case event(Event)
+        /// A heartbeat: the Mac is still there, with nothing new.
+        case heartbeat
         /// The connection failed or dropped; it is tried again unless the
         /// error is final (the phone was removed, or the app is too old).
         case disconnected(CompanionError)
@@ -424,16 +442,25 @@ public actor CompanionClient {
                 throw Drop.resumeRefused
             }
             switch event {
-            case .unknown:
+            case .unknown(_, nil):
                 continue
-            case .snapshot(let seq, let epoch, _, _):
+            case .unknown(_, let seq?):
+                // A kind this build does not know. If it is the next change,
+                // step over it so that it leaves no gap; anything else is a
+                // repeat, or a heartbeat-like message, and is left alone.
+                if let current = resume, seq == current.since + 1 {
+                    resume = (current.epoch, seq)
+                }
+            case .snapshot(let seq, let epoch, _, _, _):
                 resume = (epoch, seq)
                 out.yield(.event(event))
             case .heartbeat(let seq):
                 // A heartbeat ahead of what was applied means a change
                 // was missed.
                 if let since = resume?.since, seq > since { throw Drop.resumeRefused }
-            case .agent(let seq, _), .agentRemoved(let seq, _), .worktrees(let seq, _):
+                out.yield(.heartbeat)
+            case .agent(let seq, _), .agentRemoved(let seq, _), .worktrees(let seq, _),
+                .terminal(let seq, _), .terminalRemoved(let seq, _):
                 guard let current = resume else { throw Drop.resumeRefused }
                 if seq <= current.since { continue }
                 guard seq == current.since + 1 else { throw Drop.resumeRefused }

@@ -156,12 +156,23 @@ public actor CompanionClient {
 
     // MARK: Requests
 
-    /// `GET /v1/hello`, from the Mac in use, refreshing `hello`.
+    /// `GET /v1/hello`, from the Mac in use, refreshing `hello`. If that
+    /// address fails, the Mac is looked for again, once.
     public func fetchHello() async throws -> Hello {
         let found = try await connect()
-        let hello = try await fetchHello(at: found)
-        self.hello = hello
-        return hello
+        do {
+            let hello = try await fetchHello(at: found)
+            self.hello = hello
+            return hello
+        } catch  where !Task.isCancelled {
+            // The address stopped answering, or something else answers
+            // there now: look for the Mac again at every address.
+            if endpoint == found { endpoint = nil }
+            let next = try await probe()
+            let hello = try await fetchHello(at: next)
+            self.hello = hello
+            return hello
+        }
     }
 
     public func agents() async throws -> [Agent] {

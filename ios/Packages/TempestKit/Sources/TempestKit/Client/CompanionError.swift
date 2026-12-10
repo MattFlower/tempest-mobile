@@ -55,7 +55,11 @@ extension CompanionError: LocalizedError {
             }
         case .wrongCertificate:
             "Something answered at this Mac's address, but it isn't the Mac this phone paired with."
-        case .unreachable:
+        case .unreachable,
+            // What `URLError` says of these is a bare number.
+            .transport(.cannotConnectToHost), .transport(.cannotFindHost),
+            .transport(.networkConnectionLost), .transport(.notConnectedToInternet),
+            .transport(.timedOut):
             "Can't reach the Mac. Check that it is awake and on the same network, or on Tailscale."
         case .apiNotServed:
             "This Mac's Tempest no longer speaks to this version of the app. Update the app."

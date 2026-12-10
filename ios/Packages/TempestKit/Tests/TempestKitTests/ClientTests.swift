@@ -150,6 +150,36 @@ struct ClientTests {
         #expect(await moved.endpoint == fake.endpoint)
     }
 
+    /// The app's first request is `hello`, with the last launch's address:
+    /// a network that has gone (a cable unplugged) must not be all it tries.
+    @Test func helloLooksForTheMacWhenTheRememberedAddressIsGone() async throws {
+        let fake = try await FakeCompanion()
+        let key = SoftwarePhoneKey()
+        fake.register(key)
+        let dead = Endpoint(host: "127.0.0.1", port: 1)
+        let client = CompanionClient(
+            fingerprint: fake.fingerprint, endpoints: [dead, fake.endpoint], key: key,
+            remembered: dead, configuration: .quick())
+        #expect(try await client.fetchHello().supports(.events))
+        #expect(await client.endpoint == fake.endpoint)
+
+        // With nowhere left to look, the error says so in plain words, and
+        // the next try looks everywhere again.
+        let lost = CompanionClient(
+            fingerprint: fake.fingerprint, endpoints: [dead], key: key, remembered: dead,
+            configuration: .quick())
+        await #expect(throws: CompanionError.unreachable) { try await lost.fetchHello() }
+        #expect(await lost.endpoint == nil)
+        await lost.discovered([fake.endpoint])
+        #expect(try await lost.fetchHello().supports(.events))
+
+        for code in [URLError.Code.cannotConnectToHost, .timedOut, .notConnectedToInternet] {
+            #expect(
+                CompanionError.transport(code).localizedDescription
+                    == CompanionError.unreachable.localizedDescription)
+        }
+    }
+
     @Test func bonjourAddressesAreTriedButTheCertificateDecides() async throws {
         let fake = try await FakeCompanion()
         let other = try await FakeCompanion()  // the same certificate, another "Mac"

@@ -534,7 +534,7 @@ Decisions made in session 5:
 
 ### Phase B: features (both repositories)
 
-#### Session 6: The agent list
+#### Session 6: The agent list [both] — done 2026-12-09
 
 - Daemon: whatever the list still lacks (status from `attention.rs`,
   unseen turns, SSH host terminals under their host folders).
@@ -547,6 +547,53 @@ Decisions made in session 5:
 
 Done: start and stop agents on the Mac, and the list follows within a
 second.
+
+Decisions made in session 6. The daemon half is tempest3 PR #81, merged as
+`6616562` (Tempest 0.36.0); it is described in tempest3's
+`docs/companion-api.md`. The app vendors its contract from that commit.
+What the app half decided:
+- **The list is a model in TempestKit** (`AgentListModel`), built from the
+  live state with no SwiftUI, so `swift test` covers it.
+  - Repositories come in the daemon's order. An SSH host's folder that
+    belongs to one of them sits with it, tagged with the machine.
+  - Then each other SSH host, with its plain folders and repositories.
+  - Then "Other folders": agents and terminals in no known worktree.
+  - Worktrees hidden on the Mac fold under "Hidden". Within a worktree,
+    the oldest agent or terminal is first.
+- **Dots use the desktop sidebar's colours:** red needs input, green
+  working, blue finished unseen, grey idle or unknown.
+  - No dot when the agent or terminal has exited, or `reportsStatus` is
+    false.
+  - A worktree with nothing to say gets the sidebar's empty ring.
+  - Every dot has an accessibility label.
+- **"Needs you"** holds needs input, then finished unseen, oldest first,
+  and is hidden when empty. Unlike ⌘⇧A it leaves out working agents.
+- **Background agents** are drawn in grey with "No tab open" or
+  "Orphaned". An unknown `placement` counts as no tab.
+- **Not connected** replaces the list: the reason and when the Mac was last
+  seen (kept in the Keychain), never the old list. With several Macs, the
+  title menu switches between them.
+- **Older daemons:** terminals show only if `hello` offers `terminals`. A
+  missing `dot` falls back to `status`, and a missing `reportsStatus` to
+  the status itself. A copy of session 5's fixtures tests this.
+- **Unknown event kinds that carry a `seq` count as seen.** Before, each
+  one looked like a gap and made the app start over from a snapshot.
+- **A failed `hello` looks for the Mac at every address.** It used to retry
+  only the remembered one, even after a restart.
+- **Tapping a row** opens a placeholder until session 7.
+- **Speed:** against a scratch daemon, to the view model: a new agent in
+  about 0.14 s, a status change in 0.02 s, a new shell in 0.02 s, and a tab
+  opened in 0.24 s (the daemon checks saved tabs every 250 ms).
+- **The real iPhone, 2026-12-09:** checked by the user against Tempest Dev
+  0.43.0, and the list worked. Unplugging the cable to the Mac left the
+  app stuck on error -1004, which led to the `hello` fix above; with it,
+  the app connects over Wi-Fi with the cable out.
+- **Still open, for tempest3:**
+  - `Worktree` has no `title`, so the phone shows its `name` where the
+    sidebar shows a title the user set. An optional field would do.
+  - Tempest Dev opened from a terminal inside Tempest inherits
+    `TEMPEST_CONFIG_DIR` and `HC_SESSION`, and runs on the real app's data
+    and session. Open it from Finder.
 
 #### Session 7: Reading and answering an agent
 

@@ -676,6 +676,11 @@ the `vibe` agent kind.
 - **Checked in the Simulator** against a scratch daemon and a stand-in
   agent: a permission prompt answered with Enter, a reply sent, a typed
   message refused at the prompt, light, dark and the largest type.
+- **The real iPhone, 2026-12-20:** checked by the user against the
+  installed Tempest 0.52.0 (no Tempest Dev needed, since the daemon half
+  has shipped since 0.46.0). A Claude permission prompt was answered from
+  the phone, a reply sent, and the blue dot cleared on the desktop after
+  reading on the phone. The daemon's log showed no errors.
 - **Awkward in the contract, none of it blocking:**
   - `inputRefused: shell_input_off` does not say whether the terminal is a
     plain shell or an agent in `!` mode, so the phone offers the leaving

@@ -39,6 +39,10 @@ for the user.
 
 ## Commands
 
+The `Justfile` wraps these for everyday use (`just` lists its recipes):
+`just check`, `just sim`, `just phone`, `just xcode`. Keep it in step when a
+command here changes.
+
 ```sh
 cd ios && xcodegen generate                       # after any change to project.yml or new files
 xcodebuild -project ios/Tempest.xcodeproj -scheme Tempest \

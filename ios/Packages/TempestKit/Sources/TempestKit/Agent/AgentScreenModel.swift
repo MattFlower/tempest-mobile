@@ -215,6 +215,12 @@ public final class AgentScreenModel {
     private func poll() async {
         var failures = 0
         while !Task.isCancelled {
+            // Another read (the one after history arrives) may have found
+            // the agent gone while this one waited.
+            if case .gone = reading {
+                poller = nil
+                return
+            }
             let read = await refresh()
             if Task.isCancelled { return }
             if case .gone = reading {

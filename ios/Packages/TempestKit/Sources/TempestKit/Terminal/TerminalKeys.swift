@@ -88,14 +88,19 @@ public enum TerminalInput {
         var text = text.replacingOccurrences(of: "\r\n", with: "\r")
         text = String(text.map { $0.isNewline ? "\r" : $0 })
         guard bracketed else { return Data(text.utf8) }
-        text = text.replacingOccurrences(of: "\u{1b}[201~", with: "")
+        // Until none is left: taking one out can join the pieces around
+        // it into another.
+        while text.contains("\u{1b}[201~") {
+            text = text.replacingOccurrences(of: "\u{1b}[201~", with: "")
+        }
         return Data("\u{1b}[200~\(text)\u{1b}[201~".utf8)
     }
 
     /// `bytes` in pieces of at most `limit`, never cutting a UTF-8
-    /// character in two.
+    /// character in two. `limit` is at least 4, the longest character.
     public static func frames(_ bytes: Data, limit: Int = CompanionAPI.maxTypedFrame) -> [Data] {
-        guard bytes.count > limit, limit >= 4 else { return bytes.isEmpty ? [] : [bytes] }
+        precondition(limit >= 4, "a frame must hold a whole UTF-8 character")
+        guard bytes.count > limit else { return bytes.isEmpty ? [] : [bytes] }
         let all = [UInt8](bytes)
         var frames: [Data] = []
         var start = 0

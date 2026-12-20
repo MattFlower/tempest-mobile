@@ -703,6 +703,77 @@ the `vibe` agent kind.
 
 Done: watch a build scroll by in real time, and type into a shell.
 
+**The daemon half** is tempest3 PR #178 ("Companion: live terminal streams
+and typing, with a switch for shells"), merged as `79e1412`. The app's
+contract is vendored from that commit (Tempest 0.52.0; no release has it
+yet, so the real phone needs Tempest Dev built from `main`).
+
+**The app half, as built** (the real-device check and its latency numbers
+are still to come; the session is ticked when they are in):
+
+- **Gating:** a shell opens live with `terminal-stream`, and an agent's
+  screen gets a "Live terminal" button; the keyboard needs
+  `terminal-input`. Without `terminal-stream` a shell keeps the
+  placeholder and an agent keeps session 7's screen. A copy of session 7's
+  fixtures tests this.
+- **Fitting the size:** both were tried. The terminal is drawn at the
+  Mac's columns and rows in one fixed font and scaled as a whole, never
+  reflowed, and the phone never resizes the Mac. It opens fitted to the
+  phone's width, but no smaller than 6 pt letters by itself (a terminal
+  wider than about 110 columns starts there and pans); a pinch zooms from
+  the whole width up to 2.5×, and More → Fit to width switches to the
+  font's own size with panning. Fit is the default: an 80 to 100 column
+  terminal reads at once, and panning a build's output sideways does not.
+  The view follows the cursor's row unless the user has panned away.
+- **The emulator's own answers** (its size, colours, cursor position,
+  focus) are never sent: the terminal on the Mac answers its program.
+  Touches select and scroll; they are not the Mac's mouse.
+- **The bar above the keyboard:** esc, a sticky ctrl (lit, for one key),
+  tab, ← ↓ ↑ →, paste, then `|` `~` `/` `-` by scrolling, and a key that
+  hides the keyboard. The arrows follow the program's cursor-key mode.
+- **Paste:** one line with no line break is typed at once. Anything with a
+  line break asks first, saying how many lines and whether they will run
+  as commands (bracketed paste or not). A paste goes in one frame (16 KiB)
+  or not at all, since the Mac judges each frame by itself. An end marker
+  inside a bracketed paste is taken out. Ctrl, and a paste waiting to be
+  confirmed, do not outlive the connection or the program they were for.
+- **Watch-only:** a shell takes keys only when `hello`'s `shellInput` and
+  the stream's own `input` message both allow it. `hello` is asked with a
+  session (only then does it say `shellInput`), again when the app comes
+  to the front, and again while the two disagree. Otherwise there is no
+  keyboard, and a line under the terminal says where the switch is on the
+  Mac and that the phone cannot turn it on. An agent whose prompt is in
+  shell mode keeps its keyboard and says only Esc, ⌫ and Ctrl-C are typed.
+- **Reconnecting:** the stream is open only while its screen is in front.
+  A 4401 means a new session and a new stream at once; a drop is retried
+  with the client's backoff under the session it has, which is replaced
+  when the daemon says it has ended. Each new connection starts from the
+  repaint, takes no key until that has begun to arrive, and what was typed
+  while it was down is not sent later. A refusal before the stream opens
+  is known only by its HTTP status: 404 is final ("No longer on the Mac"),
+  409 and 503 are said and retried. The end of the stream (exited, with
+  its code, or lost) keeps the last screen, dimmed, with "Open again".
+- **Copying:** SwiftTerm's selection, and More → Copy screen (the rows on
+  the screen, not the history above them) and Select all.
+- **Latency, key to echo,** by a Debug-only measurement (More → Measure
+  key to echo, or `-TempestMeasureEcho <count>`: `x` then Backspace, timed
+  to the next output). Loopback, Simulator to a scratch daemon on the same
+  Mac, 100 keys: median 1.5 ms, 95th percentile 1.9 ms. Wi-Fi and
+  Tailscale on cellular: to be measured on the real phone.
+- **Checked in the Simulator** against a scratch daemon: a build
+  scrolling, typing into a stand-in agent and into a shell, the switch
+  turned off while watching, a window resized on the Mac, the paste
+  question, light and dark.
+- **Awkward in the contract, none of it blocking:**
+  - A refusal before the stream opens carries its `kind` in the HTTP body,
+    which `URLSessionWebSocketTask` cannot read: the phone has the status
+    only, so 409 cannot tell "ended" from "replaced", nor 503 "busy" from
+    "unreachable".
+  - `hello` says `shellInput` only to a session, so the phone asks it
+    twice: once to learn the features, once to learn the switch.
+  - As in session 7, `input`'s `shell_input_off` does not say whether an
+    agent's prompt is in `!` mode or a shell has its terminal.
+
 #### Session 9: Starting work
 
 - Daemon: `launch` and `worktree create` through `tempest-control`; the

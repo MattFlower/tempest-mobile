@@ -230,10 +230,16 @@ struct TerminalModelTests {
         // Live, but the stream has not said how typing stands.
         model.type(Data("d".utf8))
         link.send(.input(refused: nil))
+        // It has, but the screen shown is still the one from before: no
+        // key until the repaint has begun to arrive.
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(model.typing == .notNow)
+        model.type(Data("d".utf8))
+        link.send(.output(Data("\u{1b}c% ".utf8)))
         await eventually("typing") { model.typing == .allowed }
         model.type(Data("e".utf8))
         #expect(link.typedText == ["a", "e"], "nothing typed blind, nothing sent again")
-        #expect(screen.text == "[100x30 fresh]\u{1b}c$ [100x30 fresh]")
+        #expect(screen.text == "[100x30 fresh]\u{1b}c$ [100x30 fresh]\u{1b}c% ")
     }
 
     // MARK: The end, and refusals
@@ -487,7 +493,21 @@ struct TerminalModelTests {
                 Data([0x03]), Data("c".utf8), Data("d".utf8), Data("\u{1b}[1;5D".utf8),
                 Data("word".utf8),
             ])
-        // A dropped connection lets go of it.
+        // A dropped connection lets go of it: the next one starts clean.
+        model.toggleCtrl()
+        link.send(.dropped(.transport(.networkConnectionLost)))
+        await eventually("interrupted") { model.typing == .notNow }
+        #expect(!model.ctrl)
+        await paint(model, link)
+        model.type(Data("c".utf8))
+        #expect(link.typed.withLock { $0.last } == Data("c".utf8))
+        // So does another program taking the terminal, and leaving the screen.
+        model.toggleCtrl()
+        link.send(.screen(columns: 100, rows: 30, reason: .reattached))
+        await eventually("reattached") { model.flash != nil }
+        #expect(!model.ctrl)
+        link.send(.output(Data("$ ".utf8)))
+        await eventually("typing") { model.typing == .allowed }
         model.toggleCtrl()
         model.setVisible(false)
         #expect(!model.ctrl)
@@ -549,6 +569,9 @@ struct TerminalModelTests {
         // what is pasted cannot end the paste early.
         model.paste("a\u{1b}[201~b", bracketed: true)
         #expect(link.typedText.last == "\u{1b}[200~ab\u{1b}[201~")
+        // Not even by an end marker hidden inside another.
+        model.paste("a\u{1b}[20\u{1b}[201~1~b\u{1b}[2\u{1b}[\u{1b}[201~201~01~c", bracketed: true)
+        #expect(link.typedText.last == "\u{1b}[200~abc\u{1b}[201~")
         model.paste("x\ny", bracketed: true)
         model.confirmPaste()
         #expect(link.typedText.last == "\u{1b}[200~x\ry\u{1b}[201~")
@@ -563,12 +586,30 @@ struct TerminalModelTests {
         model.paste(String(repeating: "a", count: 2000), bracketed: false)
         #expect(link.typedText.count == count && model.notice?.title == "Too much to paste")
 
-        // A paste left waiting goes with the connection.
+        // A paste left waiting goes with the connection: confirmed after
+        // the next one is live, it is not typed into that.
         model.paste("a\nb", bracketed: false)
         link.send(.dropped(.transport(.networkConnectionLost)))
         await eventually("interrupted") { model.typing == .notNow }
+        #expect(model.pendingPaste == nil)
+        await paint(model, link)
         model.confirmPaste()
         #expect(link.typedText.count == count)
+        // Nor into another program that took the terminal's place.
+        model.paste("a\nb", bracketed: false)
+        #expect(model.pendingPaste != nil)
+        link.send(.screen(columns: 100, rows: 30, reason: .reattached))
+        await eventually("reattached") { model.flash != nil }
+        #expect(model.pendingPaste == nil)
+        // A resize or a resync is the same program: the paste still waits.
+        link.send(.output(Data("$ ".utf8)))
+        await eventually("typing") { model.typing == .allowed }
+        model.paste("a\nb", bracketed: false)
+        link.send(.screen(columns: 90, rows: 30, reason: .resized))
+        await eventually("resized") { model.size?.columns == 90 }
+        #expect(model.pendingPaste != nil && model.typing == .allowed)
+        model.confirmPaste()
+        #expect(link.typedText.count == count + 1)
     }
 
     @Test func linesAreCountedAsTheUserWouldCountThem() {
@@ -599,8 +640,20 @@ struct TerminalModelTests {
         model.setVisible(true)
         await eventually("opened") { !mac.links.isEmpty }
         await paint(model, mac.links[0])
-        model.paste(String(repeating: "a", count: 40_000), bracketed: false)
+        model.type(Data(repeating: 0x61, count: 40_000))
         #expect(mac.links[0].typed.withLock { $0.map(\.count) } == [16384, 16384, 7232])
+        // A paste is one frame or nothing: the Mac judges each frame by
+        // itself, and could refuse the first and type the rest.
+        model.paste(String(repeating: "a", count: 16_384 - 12), bracketed: true)
+        #expect(mac.links[0].typed.withLock { $0.last?.count } == 16_384)
+        model.paste(String(repeating: "a", count: 16_384 - 11), bracketed: false)
+        #expect(mac.links[0].typed.withLock { $0.count } == 4)
+        #expect(model.notice?.title == "Too much to paste")
+        // The smallest frame still holds any one character.
+        #expect(
+            TerminalInput.frames(Data("a✔😀b".utf8), limit: 4).map {
+                String(decoding: $0, as: UTF8.self)
+            } == ["a✔", "😀", "b"])
     }
 
     // MARK: In front or not

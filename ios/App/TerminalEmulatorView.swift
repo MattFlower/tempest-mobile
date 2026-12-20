@@ -12,7 +12,7 @@ final class TerminalController {
     /// Bring the keyboard up, where typing is offered.
     func showKeyboard() { host?.showKeyboard() }
     func hideKeyboard() { host?.hideKeyboard() }
-    /// Everything on the terminal's screen, as text.
+    /// The terminal's screen as text, without the history above it.
     func screenText() -> String { host?.screenText() ?? "" }
     func selectAll() { host?.selectAll() }
     /// Paste from the clipboard, as the bar's key does.
@@ -290,8 +290,20 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, TerminalViewDelegate
         _ = terminal.resignFirstResponder()
     }
 
+    /// The rows on the terminal's screen, and none of the history above
+    /// them: "Copy screen" copies what the name says.
     func screenText() -> String {
-        String(decoding: terminal.getBufferAsData(), as: UTF8.self)
+        guard
+            let screen = terminal.terminalContentSnapshot(
+                region: .history(maximumScrollbackRows: -1))
+        else { return "" }
+        var lines = screen.rows.map { row in
+            var text = row.text
+            while text.last == " " || text.last == "\0" { text.removeLast() }
+            return text
+        }
+        while lines.last == "" { lines.removeLast() }
+        return lines.joined(separator: "\n")
     }
 
     func selectAll() {

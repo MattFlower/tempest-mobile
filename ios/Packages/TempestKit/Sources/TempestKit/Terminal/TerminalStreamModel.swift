@@ -42,7 +42,7 @@ public final class TerminalStreamModel {
         /// How long an echo is waited for when measuring.
         public var echoTimeout: Duration = .seconds(2)
         /// The most text one paste may hold.
-        public var pasteLimit = 64 * 1024
+        public var pasteLimit = CompanionAPI.maxTypedFrame
 
         public init() {}
     }
@@ -188,6 +188,10 @@ public final class TerminalStreamModel {
     /// Whether this connection has sent its `screen`. Output before it
     /// belongs to no screen and is not drawn.
     @ObservationIgnored private var painted = false
+    /// Whether the repaint that follows a new connection's screen has
+    /// begun to arrive. Until it has, what is shown is the screen from
+    /// before, and nothing is typed at it.
+    private var repainted = false
     /// The echo being waited for, and which wait it is.
     @ObservationIgnored private var echo: CheckedContinuation<Bool, Never>?
     @ObservationIgnored private var echoes = 0
@@ -237,10 +241,7 @@ public final class TerminalStreamModel {
         following = nil
         link?.close()
         link = nil
-        painted = false
-        hint = nil
-        ctrl = false
-        pendingPaste = nil
+        lostConnection()
         echo?.resume(returning: false)
         echo = nil
     }
@@ -285,19 +286,18 @@ public final class TerminalStreamModel {
     func apply(_ update: TerminalUpdate) {
         switch update {
         case .connecting:
-            painted = false
-            hint = nil
+            lostConnection()
             if phase == .live { phase = .interrupted("The connection to the Mac dropped.") }
         case .message(let message):
             apply(message)
         case .output(let bytes):
             guard painted else { return }
             emit(.output(bytes))
+            repainted = true
             echo?.resume(returning: true)
             echo = nil
         case .dropped(let error):
-            painted = false
-            hint = nil
+            lostConnection()
             let why = error.localizedDescription
             if error.kind == .notPaired || error == .apiNotServed {
                 phase = .ended(.refused(why))
@@ -305,8 +305,7 @@ public final class TerminalStreamModel {
                 phase = .interrupted(why)
             }
         case .refused(let status):
-            painted = false
-            hint = nil
+            lostConnection()
             switch status {
             case 404:
                 phase = .ended(.gone)
@@ -338,6 +337,14 @@ public final class TerminalStreamModel {
             painted = true
             hasScreen = true
             phase = .live
+            if reason == .open || reason == .reattached {
+                // Another connection, or another program in the terminal:
+                // its repaint comes next, and what was held for the one
+                // before is not for this one.
+                repainted = false
+                ctrl = false
+                pendingPaste = nil
+            }
             emit(.screen(size, fresh: reason == .open))
             switch reason {
             case .lagged: say("Output was skipped to catch up")
@@ -354,12 +361,21 @@ public final class TerminalStreamModel {
         case .refused(let kind, let message):
             notice = TerminalNotice.refusal(kind, message: message, isAgent: isAgent)
         case .ended(let reason, let exitCode):
-            painted = false
-            hint = nil
+            lostConnection()
             phase = .ended(reason.handledAs == .exited ? .exited(code: exitCode) : .unavailable)
         case .heartbeat, .unknown:
             break
         }
+    }
+
+    /// The stream is not open, or no longer the one it was: nothing held
+    /// for it (Ctrl, a paste waiting to be confirmed) outlives it.
+    private func lostConnection() {
+        painted = false
+        repainted = false
+        hint = nil
+        ctrl = false
+        pendingPaste = nil
     }
 
     private func say(_ text: String) {
@@ -393,7 +409,9 @@ public final class TerminalStreamModel {
         // A shell needs the Mac's switch, as `hello` has it and as the
         // stream has it. Either saying no is no.
         let shellRefused = !isAgent && !access.shellInput
-        guard phase == .live, let hint else { return shellRefused ? .shellsOff : .notNow }
+        guard phase == .live, repainted, let hint else {
+            return shellRefused ? .shellsOff : .notNow
+        }
         switch hint {
         case .taken:
             return shellRefused ? .shellsOff : .allowed
@@ -408,7 +426,7 @@ public final class TerminalStreamModel {
     /// shell: the switch was changed on the Mac since `hello` was asked.
     /// The app asks `hello` again while this is true.
     public var helloIsStale: Bool {
-        guard !isAgent, access.input, phase == .live, let hint else { return false }
+        guard !isAgent, access.input, phase == .live, repainted, let hint else { return false }
         switch hint {
         case .taken: return !access.shellInput
         case .refused(.shellInputOff): return access.shellInput
@@ -444,7 +462,9 @@ public final class TerminalStreamModel {
     public func paste(_ text: String, bracketed: Bool) {
         guard typing.takesKeys, !text.isEmpty else { return }
         ctrl = false
-        guard text.utf8.count <= timing.pasteLimit else {
+        // A paste goes in one frame, which the Mac types or refuses
+        // whole: in several, it could refuse the first and type the rest.
+        guard TerminalInput.pasted(text, bracketed: true).count <= timing.pasteLimit else {
             notice = TerminalNotice(
                 title: "Too much to paste",
                 detail:

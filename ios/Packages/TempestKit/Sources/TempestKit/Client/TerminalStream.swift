@@ -132,7 +132,15 @@ extension CompanionClient: TerminalAPI {
         let sending = Task {
             for await (bytes, generation) in typed {
                 guard let socket = open.socket(for: generation) else { continue }
-                try? await socket.send(.data(bytes))
+                do {
+                    try await socket.send(.data(bytes))
+                } catch {
+                    // Not typed, and nothing after it would be in order.
+                    // Close the socket: the reader reports the drop, the
+                    // screen says the terminal is not live, and typing
+                    // waits for the next connection.
+                    socket.cancel(with: .abnormalClosure, reason: nil)
+                }
             }
         }
         out.onTermination = { _ in

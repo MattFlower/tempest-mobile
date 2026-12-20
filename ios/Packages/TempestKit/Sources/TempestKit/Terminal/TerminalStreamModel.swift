@@ -464,7 +464,8 @@ public final class TerminalStreamModel {
         ctrl = false
         // A paste goes in one frame, which the Mac types or refuses
         // whole: in several, it could refuse the first and type the rest.
-        guard TerminalInput.pasted(text, bracketed: true).count <= timing.pasteLimit else {
+        // Measured as it will be sent.
+        guard TerminalInput.pasted(text, bracketed: bracketed).count <= timing.pasteLimit else {
             notice = TerminalNotice(
                 title: "Too much to paste",
                 detail:

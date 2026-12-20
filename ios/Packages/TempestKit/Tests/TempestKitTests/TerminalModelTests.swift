@@ -646,8 +646,17 @@ struct TerminalModelTests {
         // itself, and could refuse the first and type the rest.
         model.paste(String(repeating: "a", count: 16_384 - 12), bracketed: true)
         #expect(mac.links[0].typed.withLock { $0.last?.count } == 16_384)
-        model.paste(String(repeating: "a", count: 16_384 - 11), bracketed: false)
-        #expect(mac.links[0].typed.withLock { $0.count } == 4)
+        model.paste(String(repeating: "a", count: 16_384), bracketed: false)
+        #expect(mac.links[0].typed.withLock { $0.last?.count } == 16_384)
+        #expect(mac.links[0].typed.withLock { $0.count } == 5 && model.notice == nil)
+        model.paste(String(repeating: "a", count: 16_384 - 11), bracketed: true)
+        #expect(model.notice?.title == "Too much to paste")
+        model.dismissNotice()
+        // Measured as it is sent: end markers stay in a plain paste.
+        let marked =
+            String(repeating: "\u{1b}[201~", count: 3) + String(repeating: "a", count: 16_370)
+        model.paste(marked, bracketed: false)
+        #expect(mac.links[0].typed.withLock { $0.count } == 5)
         #expect(model.notice?.title == "Too much to paste")
         // The smallest frame still holds any one character.
         #expect(

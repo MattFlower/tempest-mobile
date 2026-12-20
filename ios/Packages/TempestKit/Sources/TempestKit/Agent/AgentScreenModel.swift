@@ -343,7 +343,12 @@ public final class AgentScreenModel {
         do {
             let reply = try await api.history(agent: agentID, lines: timing.historyLines)
             // The screen as it is once the history has arrived, so that
-            // the two join where they overlap.
+            // the two join where they overlap. Not once the agent is gone:
+            // nothing asks after it again.
+            if case .gone = reading {
+                history = .none
+                return
+            }
             await refresh()
             let text = ScreenText.above(history: reply.text, screen: shown?.text ?? "")
             let drawn = ScreenText.display(text)

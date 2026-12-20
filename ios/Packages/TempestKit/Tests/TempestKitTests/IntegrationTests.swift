@@ -139,6 +139,76 @@ final class Scratch: @unchecked Sendable {
             id: id, kind: "claude", label: label, argv: [script.path, trigger.path])
     }
 
+    /// A stand-in for Claude that can be read and answered. It does what
+    /// the line it is sent says, and writes every line and key it gets to
+    /// `<itself>.log`:
+    ///
+    /// - `ask <what>` stops at a permission prompt until a key answers it;
+    /// - `work` works until Esc;
+    /// - `become-a-shell` leaves a shell in its terminal; `quit` ends it;
+    /// - anything else is a turn that finishes at once.
+    ///
+    /// The file is called `claude`, since the daemon types only into a
+    /// program it can tell is the agent ("Never a shell").
+    static let demoAgent = #"""
+        #!/bin/sh
+        log="$0.log"
+        status() { printf '\033]7501;state=%s:app=claude\033\\' "$1"; }
+        key() {
+          stty -icanon -echo -icrnl min 0 time 2
+          k=$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')
+          stty sane
+          case "$k" in 1b) k=esc;; 0d) k=enter;; 31) k=1;; 32) k=2;; 79) k=y;; 6e) k=n;; esac
+          [ -n "$k" ] && echo "key $k" >> "$log"
+        }
+        ask() {
+          status blocked:kind=permission
+          while :; do
+            printf '\033[H\033[2J⏺ Bash(%s)\r\n\r\n Do you want to run %s?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel\r\n' "$1" "$1"
+            key
+            case "$k" in
+              enter|1|y) echo "yes $1" >> "$log"; break;;
+              esc|2|n) echo "no $1" >> "$log"; break;;
+            esac
+          done
+          printf '\033[H\033[2J'
+          status working
+        }
+        status idle
+        echo ready
+        while IFS= read -r line; do
+          echo "line $line" >> "$log"
+          status working
+          sleep 0.05
+          case "$line" in
+            ask\ *) ask "${line#ask }";;
+            work) k=; while [ "$k" != esc ]; do key; done;;
+            become-a-shell) status idle; exec /bin/sh -i;;
+            quit) exit 0;;
+          esac
+          echo "did $line"
+          status idle
+        done
+        """#
+
+    /// The stand-in Claude, in a terminal of the repository.
+    func startDemoAgent(id: String, label: String) throws -> String {
+        let script = dir.appending(path: "claude")
+        if !FileManager.default.fileExists(atPath: script.path) {
+            try #require(
+                FileManager.default.createFile(
+                    atPath: script.path, contents: Data(Self.demoAgent.utf8),
+                    attributes: [.posixPermissions: 0o755]))
+        }
+        return try startTerminal(id: id, kind: "claude", label: label, argv: [script.path])
+    }
+
+    /// What the stand-in agent wrote down: `line …`, `key …`, `yes …`, `no …`.
+    var agentLog: [String] {
+        let log = try? String(contentsOf: dir.appending(path: "claude.log"), encoding: .utf8)
+        return (log ?? "").split(separator: "\n").map(String.init)
+    }
+
     /// What Tempest saves when its tabs change: here, one tab for each id.
     func saveTabs(_ ids: [(id: String, kind: String, label: String)]) throws {
         let repo = try #require(repo)
@@ -500,6 +570,182 @@ struct IntegrationTests {
 
         let summary = timings.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
         print("latency summary: \(summary)")
+    }
+
+    /// Session 7: read an agent, send it a message, press keys at its
+    /// prompt, mark its turn seen, interrupt it, and see a shell refused,
+    /// through the model the agent screen draws.
+    @MainActor @Test func anAgentIsReadAndAnswered() async throws {
+        let scratch = try Scratch()
+        defer { scratch.stop() }
+        try scratch.addRepository()
+        try await scratch.start()
+        let vault = KeyVault(store: MemoryStore(), kind: .software)
+        let (codeId, code) = try scratch.showCode()
+        let pairing = try Pairing(code: code, vault: vault)
+        async let allowed: Void = scratch.allow(codeId: codeId, phone: pairing.key)
+        let mac = try await pairing.complete(phoneName: "Integration phone")
+        try await allowed
+        let client = CompanionClient(
+            fingerprint: mac.fingerprint, endpoints: mac.pairedEndpoints,
+            key: try vault.load(mac.keyReference), configuration: .quick())
+        let hello = try await client.fetchHello()
+        let access = AgentAccess(hello: hello)
+        #expect(access == AgentAccess(read: true, input: true, seen: true))
+
+        _ = try scratch.startDemoAgent(id: "agent-1", label: "Worker")
+        var timing = AgentScreenModel.Timing()
+        timing.poll = .milliseconds(100)
+        let model = AgentScreenModel(agentID: "agent-1", access: access, timing: timing) {
+            client
+        }
+        func logged(_ line: String) -> Int { scratch.agentLog.filter { $0 == line }.count }
+        func status() async throws -> AgentStatus? {
+            try await client.agents().first { $0.id == "agent-1" }?.status
+        }
+
+        // Read it.
+        model.setVisible(true)
+        await eventually("read", within: 20) {
+            model.screenText.contains("ready") && model.keyboard == .all
+        }
+        #expect(model.reading == .live && model.status == .idle)
+        let first = try #require(model.shown)
+        #expect(!first.epoch.isEmpty && first.columns > 0 && first.rows > 0)
+        let same = try await client.screen(agent: "agent-1", since: first.version)
+        #expect(same.unchanged && same.text == nil)
+
+        // Send it a message: exactly that, once.
+        model.draft = "hello there"
+        await model.send()
+        #expect(model.notice == nil && model.draft.isEmpty, "\(String(describing: model.notice))")
+        await eventually("typed", within: 10) { logged("line hello there") == 1 }
+
+        // Its turn finishes in front of the user: marked seen, and the
+        // blue dot clears for everyone.
+        await eventually("seen", within: 10) { (model.seenTurn ?? 0) >= 1 }
+        await eventually("idle again", within: 10) { model.status == .idle }
+        #expect(try await status() == .idle, "no longer finishedUnseen in the list")
+        // History was asked for on opening and when the turn ended. All of
+        // it is still on the screen, so nothing lies above.
+        await eventually("history", within: 10) {
+            model.history == .loaded(complete: true, truncated: false)
+        }
+        #expect(model.above.isEmpty && model.screenText.contains("did hello there"))
+
+        // At a prompt a message is refused, and keys answer it.
+        model.draft = "ask ls"
+        await model.send()
+        await eventually("asked", within: 10) {
+            model.atPrompt && model.screenText.contains("Do you want to run ls?")
+        }
+        #expect(model.needs == "permission" && !model.canSend)
+        let asked = try #require(model.shown)
+        await #expect {
+            try await client.send(
+                agent: "agent-1",
+                SendRequest(requestId: UUID().uuidString, epoch: asked.epoch, text: "yes please"))
+        } throws: { error in
+            (error as? CompanionError)?.kind == .agentNeedsInput
+        }
+        await model.press(.digit(1))
+        #expect(model.notice == nil, "\(String(describing: model.notice))")
+        await eventually("answered", within: 10) { logged("yes ls") == 1 }
+        #expect(logged("key 1") == 1)
+
+        // A key for a prompt that is no longer there is refused.
+        await eventually("done", within: 10) { model.status != .working && !model.atPrompt }
+        model.draft = "ask rm"
+        await model.send()
+        await eventually("asked again", within: 10) {
+            model.atPrompt && model.screenText.contains("Do you want to run rm?")
+        }
+        await #expect {
+            try await client.press(
+                agent: "agent-1",
+                KeyRequest(
+                    requestId: UUID().uuidString, epoch: asked.epoch, screen: asked.screen,
+                    key: .digit(1)))
+        } throws: { error in
+            (error as? CompanionError)?.kind == .screenChanged
+        }
+        #expect(logged("yes rm") == 0)
+        // Two keys in a row, each for the screen read after the last.
+        await model.press(.space)
+        #expect(model.notice == nil, "\(String(describing: model.notice))")
+        await model.press(.esc)
+        #expect(model.notice == nil, "\(String(describing: model.notice))")
+        await eventually("refused", within: 10) { logged("no rm") == 1 }
+
+        // Interrupt it while it works.
+        await eventually("done", within: 10) { model.status != .working && !model.atPrompt }
+        model.draft = "work"
+        await model.send()
+        await eventually("working", within: 10) { model.status == .working }
+        await model.interrupt()
+        #expect(model.notice == nil, "\(String(describing: model.notice))")
+        await eventually("stopped", within: 10) { model.status != .working }
+        #expect(logged("key esc") >= 2, "one for the prompt, one or more to stop it")
+
+        // History holds what is on the screen (the prompts cleared what
+        // was there before them).
+        let history = try await client.history(agent: "agent-1", lines: 200)
+        #expect(history.text.contains("did ask rm") && history.text.contains("did work"))
+
+        // A shell is never typed into: not a shell tab, …
+        _ = try scratch.startTerminal(
+            id: "shell-1", kind: "shell", label: "Shell", argv: ["/bin/sh"])
+        try await Task.sleep(for: .milliseconds(500))
+        await #expect {
+            try await client.screen(agent: "shell-1", since: nil)
+        } throws: { error in
+            (error as? CompanionError)?.kind == .notAnAgent
+        }
+        for attempt in 0..<3 {
+            await #expect {
+                let id = UUID().uuidString
+                switch attempt {
+                case 0:
+                    _ = try await client.send(
+                        agent: "shell-1",
+                        SendRequest(requestId: id, epoch: asked.epoch, text: "touch pwned"))
+                case 1:
+                    _ = try await client.press(
+                        agent: "shell-1",
+                        KeyRequest(requestId: id, epoch: asked.epoch, screen: "none", key: .enter))
+                default:
+                    _ = try await client.interrupt(
+                        agent: "shell-1", InterruptRequest(requestId: id, epoch: asked.epoch))
+                }
+            } throws: { error in
+                (error as? CompanionError)?.kind == .shellInputOff
+            }
+        }
+
+        // … nor an agent's terminal once a shell is what runs in it.
+        model.draft = "become-a-shell"
+        await model.send()
+        await eventually("a shell", within: 15) { model.refusal == .shellInputOff }
+        #expect(model.keyboard == .leavingShellMode && !model.canWrite)
+        await model.press(.esc)
+        #expect(model.notice?.kind == .shellInputOff, "\(String(describing: model.notice))")
+        let repo = try #require(scratch.repo)
+        #expect(!FileManager.default.fileExists(atPath: "\(repo)/pwned"))
+        model.setVisible(false)
+
+        // An agent that has ended can be read and not answered.
+        _ = try scratch.startDemoAgent(id: "agent-2", label: "Short")
+        let other = AgentScreenModel(agentID: "agent-2", access: access, timing: timing) {
+            client
+        }
+        other.setVisible(true)
+        await eventually("read", within: 20) { other.keyboard == .all }
+        other.draft = "quit"
+        await other.send()
+        await eventually("ended", within: 15) { other.refusal == .agentNotRunning }
+        #expect(other.status == .exited && other.keyboard == .none)
+        #expect(other.reading == .live && other.screenText.contains("ready"))
+        other.setVisible(false)
     }
 
     @Test func aWrongCodeIsRefused() async throws {

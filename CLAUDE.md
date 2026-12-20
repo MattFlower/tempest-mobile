@@ -24,7 +24,9 @@ down any decision it made.
     tree.
   - `Sources/TempestKit/`: `Contract/` (the API's Codable types),
     `Keys/` (the phone's keys and the Keychain), `Client/`
-    (`CompanionClient`, pinning, pairing, Bonjour).
+    (`CompanionClient`, pinning, pairing, Bonjour), `List/` (the agent
+    list's model) and `Agent/` (the agent screen's model: reading,
+    answering, seen, and the words for each refusal).
 - `.swift-format`: formatting rules for all Swift here.
 - `.github/workflows/ci.yml`: builds the app for the Simulator and runs
   `swift test` on a macOS runner.
@@ -101,6 +103,11 @@ xcrun simctl io "iPhone 18 Pro" screenshot /path/to/shot.png
 xcrun simctl shutdown "iPhone 18 Pro"
 ```
 
+If `xcrun simctl` hangs, it is Xcode asking for an administrator password
+to update CoreSimulator (`xcodebuild -runFirstLaunch`). The installed one
+still works:
+`/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl`.
+
 If no iOS Simulator runtime is installed, `xcodebuild -downloadPlatform iOS`
 fetches one (about 8 GB).
 
@@ -112,8 +119,10 @@ Simulator (`-34018`). To run it there, build it signed ad hoc instead:
 The Simulator has no camera. Debug builds take launch arguments instead:
 `-TempestPairingCode '<the QR code's JSON>'` pairs as if it were scanned,
 `-TempestOpenPairing YES` opens the scanner, `-TempestOpenMac YES` shows
-the first paired Mac, and `-TempestScrollTo <repository or host>` scrolls
-the list there, for screenshots. Pair only with a scratch daemon (as the
+the first paired Mac, `-TempestScrollTo <repository or host>` scrolls
+the list there, `-TempestOpenAgent <label or id>` opens that agent's
+screen, and `-TempestDebugSend <text | key:name>` sends that once the
+screen has been read, for screenshots. Pair only with a scratch daemon (as the
 integration tests run one), never the real `tempest` session.
 
 The device does not need the Simulator app open to take a screenshot. Put

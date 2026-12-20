@@ -24,6 +24,16 @@ public enum CompanionError: Error, Sendable, Equatable {
         return nil
     }
 
+    /// Whether no answer came from the daemon at all, so that what was
+    /// asked may or may not have been done. An input request that ends
+    /// this way can be sent again with the same `requestId`.
+    public var isNoAnswer: Bool {
+        switch self {
+        case .transport, .unreachable, .wrongCertificate, .badReply: true
+        case .api, .apiNotServed: false
+        }
+    }
+
     /// Any error from a request, as a `CompanionError`.
     public static func from(_ error: any Error) -> CompanionError {
         if let error = error as? CompanionError { return error }
@@ -50,6 +60,14 @@ extension CompanionError: LocalizedError {
                 "The Mac is busy. Try again in a moment."
             case .herdrCoreUnavailable:
                 "Tempest's terminals are not running on the Mac."
+            case .agentNotFound:
+                "This agent is no longer on the Mac."
+            case .notAnAgent:
+                "This is a terminal, not an agent. Terminals can't be read from the phone yet."
+            case .agentNotRunning:
+                "This agent has ended."
+            case .hostUnreachable:
+                "The Mac can't reach the machine this agent runs on."
             default:
                 error.message
             }

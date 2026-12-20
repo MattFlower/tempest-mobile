@@ -596,7 +596,7 @@ What the app half decided:
     `TEMPEST_CONFIG_DIR` and `HC_SESSION`, and runs on the real app's data
     and session. Open it from Finder.
 
-#### Session 7: Reading and answering an agent
+#### Session 7: Reading and answering an agent [both] — done 2026-12-20
 
 - Daemon: `read` (screen and recent history), `send` and `reply` through
   `tempest-control` with its header rules, `keys`, `interrupt`, and
@@ -607,6 +607,82 @@ What the app half decided:
 
 Done: answer a real Claude permission prompt from the phone, and the
 desktop shows the agent working again.
+
+**The daemon half** is tempest3 PR #147 ("Let phones read and answer
+agents"), merged as `f6b726c`. The app's contract is vendored from
+`16aa217` (Tempest 0.52.0), which also gives `Worktree` a `title` and adds
+the `vibe` agent kind.
+
+**The app half, as built:**
+
+- **Gating:** the agent screen needs `read` in `hello`; the reply box and
+  keys need `input`, and marking seen needs `seen` (neither counts without
+  `read`). Without `read` a row opens session 6's placeholder; with `read`
+  alone the screen is read-only. A copy of session 6's fixtures tests
+  this. Terminals that are not agents still open the placeholder.
+- **The worktree title** is shown where the sidebar shows one, in the list
+  and in the agent screen's header. `Agent` does not carry it; the app
+  looks it up in the worktree list.
+- **Screen refresh:** while the screen is in front (showing, and the app in
+  the foreground) the app asks for the screen once a second with `since`,
+  and at once after its own input and after an `agent` event for it. When
+  a read fails it backs off to every 5 s and a bar says the screen is old
+  and since when; input is off until a read succeeds. Nothing is polled
+  off screen or in the background.
+- **History** is asked for when the screen opens, when a turn ends or
+  settles, and from the menu ("Load earlier output"), never on a timer. The
+  phone joins it to the screen where their lines overlap. When the daemon
+  says it is not complete, a line above the text says so.
+- **The text** is a selectable `UITextView` in a scroll view, monospaced
+  12 pt scaled with Dynamic Type. Long lines wrap by default; the menu
+  turns wrapping off and the screen then scrolls sideways. It stays at the
+  end unless the user has scrolled up, and keeps a selection across a
+  redraw. Control characters are drawn as control pictures, bidi controls
+  dropped, and symbols such as ⏺ drawn as text rather than emoji.
+- **Answering is `send`.** The API has no separate reply. The box takes up
+  to five lines; a message over 16 KiB is refused on the phone.
+- **The keys row:** Enter, Esc, ↑, ↓, Tab, ⇧Tab, 1 2 3, y, n, Space, ⌫, ←,
+  →, 4–9, 0, PgUp, PgDn, scrolling sideways. Every key goes with the
+  `screen` the user is looking at.
+- **Confirmations:** Interrupt and Ctrl-C are not in the row. A red stop
+  button at its end, apart from the other keys, opens a dialog with
+  "Interrupt", "Press Ctrl-C" and Cancel.
+- **Never twice:** each user action gets a new lowercase UUID. One input
+  is in flight at a time. If it gets no answer the app tries once more
+  after a second with the same id, then shows "Try again", which reuses the
+  id for ten minutes; after that it says the input may or may not have
+  arrived and sends nothing. `epoch_changed` on a first try resends a
+  message or interrupt under a new id with the new epoch; a key is not
+  resent, since its screen is gone, and on a retry nothing is.
+- **`screen_changed`:** the app reads the screen, shows it, and says "The
+  screen changed. Nothing was pressed." It never presses again by itself.
+- **Seen** is sent only while the screen is in front, only when the screen
+  reply itself says `finished_unseen`, with the `turn` from that reply, and
+  once per turn (again after 5 s if it failed). So a turn that finishes
+  after the phone's last read is never marked: the next read reports it
+  first. Opening the list does not mark anything.
+- **Error messages** say what happened and what to do: typed input is off
+  for shells (turn it on in Tempest's settings on the Mac); the agent has
+  stopped; the agent is at a prompt, so answer it with the keys first (the
+  message stays in the box); the SSH host cannot be reached; the message
+  has several lines this agent cannot take safely, with "Send as one
+  line". An unknown kind shows "The Mac couldn't do that" with the daemon's
+  own message and claims nothing about what was typed.
+- **A shell where the agent was** (`inputRefused: shell_input_off`): the
+  reply box is off, and Esc, ⌫ and stop stay, since they are how a user
+  leaves an agent's `!` mode and the daemon passes them.
+- **Pairing a Mac again** deleted the new key: stopping the old connection
+  saved its record over the new one. Found in the Simulator and fixed.
+- **Checked in the Simulator** against a scratch daemon and a stand-in
+  agent: a permission prompt answered with Enter, a reply sent, a typed
+  message refused at the prompt, light, dark and the largest type.
+- **Awkward in the contract, none of it blocking:**
+  - `inputRefused: shell_input_off` does not say whether the terminal is a
+    plain shell or an agent in `!` mode, so the phone offers the leaving
+    keys in both.
+  - History has no mark of where the screen begins, so the phone joins the
+    two by matching lines.
+  - The worktree title is on `Worktree` only.
 
 #### Session 8: Live terminals
 

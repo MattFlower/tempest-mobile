@@ -34,8 +34,7 @@ struct RootView: View {
                 }
             }
             .navigationDestination(for: ItemRoute.self) { route in
-                ItemPlaceholderView(
-                    connection: app.connections.first { $0.id == route.mac }, itemID: route.item)
+                ItemView(connection: app.connections.first { $0.id == route.mac }, route: route)
             }
             .safeAreaInset(edge: .bottom) {
                 if let error = app.storeError {
@@ -53,6 +52,8 @@ struct RootView: View {
             }
         }
         .onChange(of: app.selected?.id) { path = [] }
+        .onChange(of: app.selected?.isConnected, initial: true) { openAgentFromLaunchArgument() }
+        .onChange(of: app.selected?.list.allItems.count) { openAgentFromLaunchArgument() }
         .onAppear(perform: openFromLaunchArgument)
     }
 
@@ -78,6 +79,21 @@ struct RootView: View {
             Button("Pair a Mac…", systemImage: "plus") { pairing = true }
             Button("Paired Macs…", systemImage: "list.bullet") { managing = true }
         }
+    }
+
+    /// Debug builds only, for screenshots: `-TempestOpenAgent <label or id>`
+    /// opens that agent once the list has it.
+    private func openAgentFromLaunchArgument() {
+        #if DEBUG
+            guard path.isEmpty,
+                let wanted = UserDefaults.standard.string(forKey: "TempestOpenAgent"),
+                let connection = app.selected, connection.isConnected,
+                let item = connection.list.allItems.first(where: {
+                    $0.id == wanted || $0.label == wanted
+                })
+            else { return }
+            path = [ItemRoute(mac: connection.id, item: item)]
+        #endif
     }
 
     /// Debug builds only, for the Simulator (which has no camera) and its

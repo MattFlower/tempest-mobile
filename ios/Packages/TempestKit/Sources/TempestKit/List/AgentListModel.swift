@@ -25,9 +25,23 @@ public struct AgentListModel: Sendable, Equatable {
     public init(_ state: LiveState, hello: Hello?) {
         let showsTerminals = hello?.supports(.terminals) ?? false
         self.showsTerminals = showsTerminals
+        // Each says its worktree's title, where the sidebar shows one.
+        let titleOfID = Dictionary(
+            state.worktrees.compactMap { worktree in worktree.title.map { (worktree.id, $0) } },
+            uniquingKeysWith: { first, _ in first })
+        let titleOfPath = Dictionary(
+            state.worktrees.compactMap { worktree in worktree.title.map { (worktree.path, $0) } },
+            uniquingKeysWith: { first, _ in first })
         let items =
-            state.agents.map(ListItem.init)
-            + (showsTerminals ? state.terminals.map(ListItem.init) : [])
+            (state.agents.map(ListItem.init)
+            + (showsTerminals ? state.terminals.map(ListItem.init) : []))
+            .map { item in
+                var item = item
+                let title =
+                    item.worktreeId.flatMap { titleOfID[$0] } ?? titleOfPath[item.worktreePath]
+                if let title, !title.isEmpty { item.worktreeTitle = title }
+                return item
+            }
 
         // Each item goes to the worktree it names, by id and else by path.
         var byWorktree: [String: [ListItem]] = [:]
@@ -162,8 +176,8 @@ public struct WorktreeRow: Sendable, Equatable, Identifiable {
     public var id: String
     /// Nil for a folder the daemon does not list as a worktree.
     public var worktree: Worktree?
-    /// What to call it. The sidebar shows a worktree's title when it has
-    /// one; the API does not carry titles yet, so this is its name.
+    /// What to call it: the worktree's title when the user or an agent
+    /// gave it one, as the sidebar shows, and its name otherwise.
     public var name: String
     /// The sidebar's dot beside it; nil for a folder it does not list.
     public var dot: StatusDot?
@@ -175,7 +189,7 @@ public struct WorktreeRow: Sendable, Equatable, Identifiable {
     init(_ worktree: Worktree, items: [ListItem], machine: String?) {
         id = worktree.id
         self.worktree = worktree
-        name = worktree.name
+        name = worktree.displayName
         dot = StatusDot(worktree: worktree)
         self.machine = machine
         self.items = items
@@ -219,6 +233,8 @@ public struct ListItem: Sendable, Equatable, Identifiable {
     public var worktreePath: String
     public var worktreeId: String?
     public var worktreeName: String?
+    /// Its worktree's title, when it has one (from Tempest 0.45).
+    public var worktreeTitle: String?
     /// The dot beside it, or nil where the sidebar draws none.
     public var dot: StatusDot?
 
@@ -254,6 +270,11 @@ public struct ListItem: Sendable, Equatable, Identifiable {
         worktreeId = terminal.worktreeId
         worktreeName = terminal.worktreeName
         dot = StatusDot(status: terminal.status, reportsStatus: terminal.reportsStatus)
+    }
+
+    /// What to call its worktree: the title, else the name, else the folder.
+    public var worktreeText: String {
+        worktreeTitle ?? worktreeName ?? worktreePath
     }
 
     public var isAgent: Bool {

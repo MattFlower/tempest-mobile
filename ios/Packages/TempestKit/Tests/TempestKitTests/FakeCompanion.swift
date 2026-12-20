@@ -32,7 +32,49 @@ final class FakeCompanion: Sendable {
         var worktrees: [Worktree] = []
         var terminals: [Terminal] = []
         /// What `hello` offers.
-        var features = ["worktrees", "agents", "events", "pairing", "terminals"]
+        var features = [
+            "worktrees", "agents", "events", "pairing", "terminals", "read", "input", "seen",
+        ]
+        /// This run of the "daemon", which input must name.
+        var epoch = "fake-epoch"
+        /// What each agent's screen shows, by agent id.
+        var screens: [String: AgentScreen] = [:]
+        var histories: [String: AgentHistory] = [:]
+        /// The `since` and `lines` each read came with.
+        var reads: [String] = []
+        /// Every input request that arrived, carried out or not.
+        var inputs: [Input] = []
+        /// What was carried out, once for each request id: "send a1 hello".
+        var typed: [String] = []
+        /// The outcome of each request id, kept for ever (well, for the test).
+        var outcomes: [String: Outcome] = [:]
+        /// Error kinds to refuse the next new input requests with, in order.
+        var refusals: [String] = []
+        /// Carry out the next input requests, then drop the connection
+        /// without answering, as a network failure would.
+        var dropInputs = 0
+        /// The turns marked seen, by agent id.
+        var seen: [String: UInt64] = [:]
+    }
+
+    /// What an input request came to: what it asked (the daemon keeps a
+    /// hash of the agent, the verb and the text or the screen and key, not
+    /// of the bytes), and the answer as JSON.
+    struct Outcome {
+        var asked: [String]
+        var status: Int
+        var reply: Data
+    }
+
+    /// One input request as it arrived.
+    struct Input: Equatable {
+        var agent: String
+        var verb: String
+        var requestId: String
+        var epoch: String
+        var screen: String?
+        var key: String?
+        var text: String?
     }
 
     enum PairOutcome { case allow, deny }
@@ -126,6 +168,8 @@ final class FakeCompanion: Sendable {
     struct Request {
         var method: String
         var path: String
+        /// The path as it travelled, still percent-encoded.
+        var rawPath: String
         var query: [String: String]
         var headers: [String: String]
         var body: Data
@@ -142,7 +186,8 @@ final class FakeCompanion: Sendable {
             return
         }
         let (status, body) = route(request)
-        await Self.write(connection, Self.response(status, body))
+        // Status 0: the connection drops with no answer.
+        if status != 0 { await Self.write(connection, Self.response(status, body)) }
         connection.cancel()
     }
 
@@ -182,9 +227,124 @@ final class FakeCompanion: Sendable {
                 return Self.json(WorktreeList(worktrees: worktrees))
             case ("GET", "/v1/terminals") where features.contains("terminals"):
                 return Self.json(TerminalList(terminals: terminals))
+            case (_, let path) where path.hasPrefix("/v1/agents/"):
+                return agent(request, features: features)
             default:
                 return Self.error(404, "not_found")
             }
+        }
+    }
+
+    // MARK: Reading and answering an agent
+
+    /// The statuses the daemon gives its error kinds.
+    static let statuses: [String: Int] = [
+        "agent_not_found": 404, "not_an_agent": 403, "agent_not_running": 409,
+        "agent_changed": 409, "agent_needs_input": 409, "shell_input_off": 403,
+        "screen_changed": 409, "epoch_changed": 409, "request_id_reused": 409,
+        "delivery_unknown": 409, "multiline_unsafe": 409, "host_unreachable": 503,
+        "too_busy": 503, "herdr_core_unavailable": 503, "internal": 500, "bad_request": 400,
+    ]
+
+    static func refusal(_ kind: String) -> (Int, Any) {
+        error(statuses[kind] ?? 500, kind)
+    }
+
+    private func agent(_ request: Request, features: [String]) -> (Int, Any) {
+        // "/v1/agents/<id>/<verb>", the id percent-encoded.
+        let parts = request.rawPath.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 5, let id = String(parts[3]).removingPercentEncoding else {
+            return Self.error(404, "not_found")
+        }
+        let verb = String(parts[4])
+        switch (request.method, verb) {
+        case ("GET", "screen") where features.contains("read"):
+            return state.withLock { state in
+                state.reads.append("screen \(id) since=\(request.query["since"] ?? "-")")
+                guard var screen = state.screens[id] else {
+                    return Self.refusal("agent_not_found")
+                }
+                screen.epoch = state.epoch
+                if request.query["since"] == screen.version {
+                    screen.unchanged = true
+                    screen.text = nil
+                }
+                return Self.json(screen)
+            }
+        case ("GET", "history") where features.contains("read"):
+            return state.withLock { state in
+                state.reads.append("history \(id) lines=\(request.query["lines"] ?? "-")")
+                guard let history = state.histories[id] else {
+                    return Self.refusal("agent_not_found")
+                }
+                return Self.json(history)
+            }
+        case ("POST", "send"), ("POST", "keys"), ("POST", "interrupt"):
+            guard features.contains("input") else { return Self.error(404, "not_found") }
+            return input(id, verb, request.body)
+        case ("POST", "seen") where features.contains("seen"):
+            guard let seen = try? JSONDecoder().decode(SeenRequest.self, from: request.body)
+            else { return Self.error(400, "bad_request") }
+            return state.withLock { state in
+                guard let screen = state.screens[id] else {
+                    return Self.refusal("agent_not_found")
+                }
+                guard seen.turn <= screen.turn else { return Self.error(400, "bad_request") }
+                let turn = max(seen.turn, state.seen[id] ?? 0)
+                state.seen[id] = turn
+                return Self.json(SeenReply(agentId: id, seenTurn: turn))
+            }
+        default:
+            return Self.error(404, "not_found")
+        }
+    }
+
+    /// `send`, `keys` and `interrupt`, with the daemon's "never twice": one
+    /// request id, one outcome.
+    private func input(_ id: String, _ verb: String, _ body: Data) -> (Int, Any) {
+        guard let fields = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+            let requestId = fields["requestId"] as? String, let epoch = fields["epoch"] as? String
+        else { return Self.error(400, "bad_request") }
+        return state.withLock { state in
+            state.inputs.append(
+                Input(
+                    agent: id, verb: verb, requestId: requestId, epoch: epoch,
+                    screen: fields["screen"] as? String, key: fields["key"] as? String,
+                    text: fields["text"] as? String))
+            let drop = state.dropInputs > 0
+            if drop { state.dropInputs -= 1 }
+            let asked = [id, verb] + ["text", "screen", "key"].map { fields[$0] as? String ?? "" }
+            if let before = state.outcomes[requestId] {
+                guard before.asked == asked else { return Self.refusal("request_id_reused") }
+                var reply =
+                    ((try? JSONSerialization.jsonObject(with: before.reply)) as? [String: Any])
+                    ?? [:]
+                if before.status == 200 { reply["repeated"] = true }
+                return drop ? (0, [:]) : (before.status, reply)
+            }
+            let outcome: (Int, Any)
+            if !state.refusals.isEmpty {
+                outcome = Self.refusal(state.refusals.removeFirst())
+            } else if epoch != state.epoch {
+                outcome = Self.refusal("epoch_changed")
+            } else if let screen = state.screens[id] {
+                if verb == "keys", fields["screen"] as? String != screen.screen {
+                    outcome = Self.refusal("screen_changed")
+                } else {
+                    let what = (fields["text"] ?? fields["key"]) as? String
+                    state.typed.append(
+                        ([verb, id] + [what].compactMap { $0 }).joined(separator: " "))
+                    var reply: [String: Any] = ["requestId": requestId, "repeated": false]
+                    if verb == "interrupt" { reply["stopped"] = true }
+                    outcome = (200, reply)
+                }
+            } else {
+                outcome = Self.refusal("agent_not_found")
+            }
+            state.outcomes[requestId] = Outcome(
+                asked: asked, status: outcome.0,
+                reply: (try? JSONSerialization.data(withJSONObject: outcome.1)) ?? Data())
+            return drop ? (0, [:]) : outcome
         }
     }
 
@@ -282,7 +442,8 @@ final class FakeCompanion: Sendable {
                 var query: [String: String] = [:]
                 for item in target?.queryItems ?? [] { query[item.name] = item.value ?? "" }
                 return Request(
-                    method: String(first[0]), path: target?.path ?? "", query: query,
+                    method: String(first[0]), path: target?.path ?? "",
+                    rawPath: target?.percentEncodedPath ?? "", query: query,
                     headers: headers, body: body)
             }
             guard let more = await receive(connection) else { return nil }

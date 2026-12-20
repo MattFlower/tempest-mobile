@@ -8,6 +8,15 @@ public struct ClientConfiguration: Sendable {
     public var requestTimeout: TimeInterval = 20
     /// `POST /v1/pair` waits up to two minutes for the Mac's user.
     public var pairTimeout: TimeInterval = 130
+    /// A message waits up to a minute for text being typed on the Mac to
+    /// be sent or cleared, so the daemon asks the phone to allow 100 s.
+    public var sendTimeout: TimeInterval = 100
+    /// A key waits up to 30 s for somebody typing on the Mac; an interrupt
+    /// presses Esc and watches for a few seconds.
+    public var keyTimeout: TimeInterval = 45
+    /// History of an agent that draws full-screen is read by scrolling it,
+    /// which takes a few seconds.
+    public var historyTimeout: TimeInterval = 30
     /// A session is replaced this long before it ends.
     public var sessionMargin: TimeInterval = 60
     /// With no message at all for this long (heartbeats come every 15 s),
@@ -31,7 +40,7 @@ public actor CompanionClient {
     public nonisolated let fingerprint: String
     public nonisolated let phoneId: String
     private let key: any PhoneKey
-    private let configuration: ClientConfiguration
+    let configuration: ClientConfiguration
     private let urlSession: URLSession
     private let pinning: PinningDelegate
 
@@ -191,15 +200,18 @@ public actor CompanionClient {
     /// One request with a session: opened first if need be, and opened
     /// again once if the daemon says it has ended.
     func authorized<Reply: Decodable>(
-        _ reply: Reply.Type, _ method: String, _ path: String, body: Data? = nil
+        _ reply: Reply.Type, _ method: String, _ path: String, body: Data? = nil,
+        timeout: TimeInterval? = nil
     ) async throws -> Reply {
         var token = try await sessionToken()
         do {
-            return try await send(reply, method, path, body: body, token: token)
+            return try await send(
+                reply, method, path, body: body, token: token, timeout: timeout)
         } catch CompanionError.api(let error, _) where error.kind == .unauthorized {
             invalidateSession(token)
             token = try await sessionToken()
-            return try await send(reply, method, path, body: body, token: token)
+            return try await send(
+                reply, method, path, body: body, token: token, timeout: timeout)
         }
     }
 

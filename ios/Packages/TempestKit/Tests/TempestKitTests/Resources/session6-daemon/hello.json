@@ -1,0 +1,14 @@
+{
+  "name": "tempest-companion",
+  "version": "0.36.0",
+  "apiVersions": [
+    "v1"
+  ],
+  "features": [
+    "worktrees",
+    "agents",
+    "events",
+    "pairing",
+    "terminals"
+  ]
+}

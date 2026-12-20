@@ -47,6 +47,12 @@ public struct Feature: RawRepresentable, Hashable, Sendable {
     public static let pairing = Feature(rawValue: "pairing")
     /// `GET /v1/terminals`, and terminals in the events (Tempest 0.37).
     public static let terminals = Feature(rawValue: "terminals")
+    /// An agent's `screen` and `history` (Tempest 0.45).
+    public static let read = Feature(rawValue: "read")
+    /// An agent's `send`, `keys` and `interrupt` (Tempest 0.45).
+    public static let input = Feature(rawValue: "input")
+    /// Marking an agent's finished turn as looked at (Tempest 0.45).
+    public static let seen = Feature(rawValue: "seen")
 }
 
 /// Which coding agent it is. An unknown kind is drawn as a generic agent.
@@ -55,6 +61,7 @@ public enum AgentKind: Sendable, Hashable {
     case codex
     case pi
     case antigravity
+    case vibe
     case unknown(String)
 
     public init(rawValue: String) {
@@ -63,6 +70,7 @@ public enum AgentKind: Sendable, Hashable {
         case "codex": self = .codex
         case "pi": self = .pi
         case "antigravity": self = .antigravity
+        case "vibe": self = .vibe
         default: self = .unknown(rawValue)
         }
     }
@@ -73,6 +81,7 @@ public enum AgentKind: Sendable, Hashable {
         case .codex: "codex"
         case .pi: "pi"
         case .antigravity: "antigravity"
+        case .vibe: "vibe"
         case .unknown(let raw): raw
         }
     }
@@ -112,13 +121,15 @@ public struct Agent: Codable, Sendable, Equatable, Identifiable {
     /// Whether it has reported a status since it started. The sidebar
     /// draws no dot for one that has not. Nil from daemons before 0.37.
     public var reportsStatus: Bool?
+    /// How many turns it has finished. Nil from daemons before 0.45.
+    public var turn: UInt64?
 
     public init(
         id: String, kind: AgentKind, label: String, status: AgentStatus, needs: String? = nil,
         statusSince: UInt64? = nil, worktreePath: String, worktreeId: String? = nil,
         worktreeName: String? = nil, host: String? = nil, parentId: String? = nil,
         createdAt: UInt64? = nil, placement: Placement? = nil, exitCode: Int32? = nil,
-        reportsStatus: Bool? = nil
+        reportsStatus: Bool? = nil, turn: UInt64? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -135,6 +146,7 @@ public struct Agent: Codable, Sendable, Equatable, Identifiable {
         self.placement = placement
         self.exitCode = exitCode
         self.reportsStatus = reportsStatus
+        self.turn = turn
     }
 }
 
@@ -253,11 +265,14 @@ public struct Worktree: Sendable, Equatable, Identifiable {
     public var host: String?
     /// Whether the user hid it from the sidebar.
     public var hidden: Bool
+    /// What the sidebar calls it in place of `name`, when the user or an
+    /// agent gave it a title. Nil without one, and from daemons before 0.45.
+    public var title: String?
 
     public init(
         id: String, name: String, path: String, repoId: String, repoName: String,
         status: AgentStatus? = nil, dot: AgentStatus? = nil, hasDot: Bool = true,
-        host: String? = nil, hidden: Bool = false
+        host: String? = nil, hidden: Bool = false, title: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -269,12 +284,19 @@ public struct Worktree: Sendable, Equatable, Identifiable {
         self.hasDot = hasDot
         self.host = host
         self.hidden = hidden
+        self.title = title
+    }
+
+    /// What to call it: its title when it has one, as the sidebar does.
+    public var displayName: String {
+        if let title, !title.isEmpty { return title }
+        return name
     }
 }
 
 extension Worktree: Codable {
     private enum Key: String, CodingKey {
-        case id, name, path, repoId, repoName, status, dot, host, hidden
+        case id, name, path, repoId, repoName, status, dot, host, hidden, title
     }
 
     public init(from decoder: any Decoder) throws {
@@ -289,6 +311,7 @@ extension Worktree: Codable {
         dot = try c.decodeIfPresent(AgentStatus.self, forKey: .dot)
         host = try c.decodeIfPresent(String.self, forKey: .host)
         hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+        title = try c.decodeIfPresent(String.self, forKey: .title)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -302,6 +325,7 @@ extension Worktree: Codable {
         if hasDot { try c.encode(dot, forKey: .dot) }
         try c.encode(host, forKey: .host)
         try c.encode(hidden, forKey: .hidden)
+        try c.encodeIfPresent(title, forKey: .title)
     }
 }
 
@@ -461,6 +485,17 @@ public enum ErrorKind: Sendable, Hashable {
     case herdrCoreUnavailable
     case `internal`
     case shellInputOff
+    case agentNotFound
+    case notAnAgent
+    case agentNotRunning
+    case agentChanged
+    case agentNeedsInput
+    case screenChanged
+    case epochChanged
+    case requestIdReused
+    case deliveryUnknown
+    case multilineUnsafe
+    case hostUnreachable
     case unknown(String)
 
     public init(rawValue: String) {
@@ -476,6 +511,17 @@ public enum ErrorKind: Sendable, Hashable {
         case "herdr_core_unavailable": self = .herdrCoreUnavailable
         case "internal": self = .internal
         case "shell_input_off": self = .shellInputOff
+        case "agent_not_found": self = .agentNotFound
+        case "not_an_agent": self = .notAnAgent
+        case "agent_not_running": self = .agentNotRunning
+        case "agent_changed": self = .agentChanged
+        case "agent_needs_input": self = .agentNeedsInput
+        case "screen_changed": self = .screenChanged
+        case "epoch_changed": self = .epochChanged
+        case "request_id_reused": self = .requestIdReused
+        case "delivery_unknown": self = .deliveryUnknown
+        case "multiline_unsafe": self = .multilineUnsafe
+        case "host_unreachable": self = .hostUnreachable
         default: self = .unknown(rawValue)
         }
     }
@@ -493,6 +539,17 @@ public enum ErrorKind: Sendable, Hashable {
         case .herdrCoreUnavailable: "herdr_core_unavailable"
         case .internal: "internal"
         case .shellInputOff: "shell_input_off"
+        case .agentNotFound: "agent_not_found"
+        case .notAnAgent: "not_an_agent"
+        case .agentNotRunning: "agent_not_running"
+        case .agentChanged: "agent_changed"
+        case .agentNeedsInput: "agent_needs_input"
+        case .screenChanged: "screen_changed"
+        case .epochChanged: "epoch_changed"
+        case .requestIdReused: "request_id_reused"
+        case .deliveryUnknown: "delivery_unknown"
+        case .multilineUnsafe: "multiline_unsafe"
+        case .hostUnreachable: "host_unreachable"
         case .unknown(let raw): raw
         }
     }

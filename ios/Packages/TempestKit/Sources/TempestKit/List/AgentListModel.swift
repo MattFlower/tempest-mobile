@@ -304,6 +304,7 @@ public struct ListItem: Sendable, Equatable, Identifiable {
         case .agent(.codex): "Codex"
         case .agent(.pi): "Pi"
         case .agent(.antigravity): "Antigravity"
+        case .agent(.vibe): "Vibe"
         case .agent(.unknown(let raw)): raw.isEmpty ? "Agent" : raw.capitalized
         case .terminal("shell"): "Shell"
         case .terminal(let raw): raw.isEmpty ? "Terminal" : raw.capitalized

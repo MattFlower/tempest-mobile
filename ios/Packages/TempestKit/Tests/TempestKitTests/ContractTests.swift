@@ -60,6 +60,8 @@ struct ContractTests {
             #expect(hello.supports(.events))
             #expect(hello.supports(.terminals))
             #expect(hello.supports(.read) && hello.supports(.input) && hello.supports(.seen))
+            #expect(hello.supports(.terminalStream) && hello.supports(.terminalInput))
+            #expect(hello.shellInput == false, "recorded with a session, and the switch off")
         case "pair-request.json": _ = try decoder.decode(PairRequest.self, from: data)
         case "pair-reply.json": _ = try decoder.decode(PairReply.self, from: data)
         case "auth-challenge.json": _ = try decoder.decode(ChallengeReply.self, from: data)
@@ -85,6 +87,22 @@ struct ContractTests {
         case "seen-reply.json": _ = try decoder.decode(SeenReply.self, from: data)
         case _ where name.hasPrefix("input-reply"):
             _ = try decoder.decode(InputReply.self, from: data)
+        case _ where name.hasPrefix("stream-"):
+            switch try decoder.decode(StreamMessage.self, from: data) {
+            case .unknown(let type): Issue.record("\(name): unknown stream message \(type)")
+            case .screen(let columns, let rows, let reason):
+                #expect(columns > 0 && rows > 0)
+                if case .unknown(let raw) = reason { Issue.record("\(name): reason \(raw)") }
+            case .input(let refused):
+                if case .unknown(let raw) = refused { Issue.record("\(name): kind \(raw)") }
+                #expect((refused == nil) == (name == "stream-input.json"))
+            case .refused(let kind, let message):
+                if case .unknown(let raw) = kind { Issue.record("\(name): kind \(raw)") }
+                #expect(!message.isEmpty)
+            case .ended(let reason, _):
+                if case .unknown(let raw) = reason { Issue.record("\(name): reason \(raw)") }
+            case .heartbeat: break
+            }
         case _ where name.hasPrefix("vector-"):
             _ = try decoder.decode(Vector.self, from: data)
         case _ where name.hasPrefix("error-"):
@@ -142,7 +160,7 @@ struct ContractTests {
     }
 
     @Test func thereAreFixtures() {
-        #expect(Contract.fixtures.count >= 49)
+        #expect(Contract.fixtures.count >= 56)
     }
 
     @Test(arguments: Contract.fixtures)
@@ -162,6 +180,7 @@ struct ContractTests {
             "PairReply", "ChallengeReply", "SessionRequest", "SessionReply", "Placement",
             "TerminalList", "Terminal", "AgentScreen", "AgentHistory", "SendRequest",
             "KeyRequest", "Key", "InterruptRequest", "InputReply", "SeenRequest", "SeenReply",
+            "StreamMessage", "ScreenReason", "EndReason",
         ]
         #expect(Set(defs.keys) == modelled)
     }
@@ -335,6 +354,43 @@ struct ToleranceTests {
         let reply = try JSONDecoder().decode(ErrorReply.self, from: Data(json.utf8))
         #expect(reply.error.kind == .unknown("solar_flare"))
         #expect(reply.error.kind.handledAs == .internal)
+    }
+
+    /// A stream message of a type this build does not know is skipped, and a
+    /// reason or kind it does not know still says what the message is.
+    @Test func unknownStreamMessagesAndReasonsDecode() throws {
+        func decode(_ json: String) throws -> StreamMessage {
+            try JSONDecoder().decode(StreamMessage.self, from: Data(json.utf8))
+        }
+        #expect(try decode(#"{ "type": "bell", "times": 2 }"#) == .unknown(type: "bell"))
+        #expect(
+            try decode(#"{ "type": "screen", "columns": 80, "rows": 24, "reason": "zoomed" }"#)
+                == .screen(columns: 80, rows: 24, reason: .unknown("zoomed")))
+        #expect(try decode(#"{ "type": "input" }"#) == .input(refused: nil))
+        #expect(
+            try decode(#"{ "type": "input", "refused": "on_fire" }"#)
+                == .input(refused: .unknown("on_fire")))
+        let ended = try decode(#"{ "type": "ended", "reason": "evicted", "extra": 1 }"#)
+        #expect(ended == .ended(reason: .unknown("evicted"), exitCode: nil))
+        #expect(EndReason.unknown("evicted").handledAs == .unavailable)
+        // Each travels back as it came.
+        for message: StreamMessage in [
+            .screen(columns: 100, rows: 30, reason: .open), .input(refused: .shellInputOff),
+            .refused(kind: .multilineUnsafe, message: "m"), .ended(reason: .exited, exitCode: 3),
+            .heartbeat,
+        ] {
+            let again = try JSONDecoder().decode(
+                StreamMessage.self, from: try JSONEncoder().encode(message))
+            #expect(again == message)
+        }
+    }
+
+    /// `shellInput` is absent without a session and from older daemons.
+    @Test func aHelloWithoutShellInputMeansOff() throws {
+        let json =
+            #"{ "name": "tempest-companion", "version": "", "apiVersions": ["v1"], "features": [] }"#
+        let hello = try JSONDecoder().decode(Hello.self, from: Data(json.utf8))
+        #expect(hello.shellInput == nil)
     }
 
     @Test func helloGatesOnFeaturesNotVersions() throws {

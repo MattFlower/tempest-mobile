@@ -92,7 +92,11 @@ struct RootView: View {
                     $0.id == wanted || $0.label == wanted
                 })
             else { return }
-            path = [ItemRoute(mac: connection.id, item: item)]
+            // `-TempestOpenLive YES`: an agent's live terminal, not its screen.
+            path =
+                item.isAgent && UserDefaults.standard.bool(forKey: "TempestOpenLive")
+                ? [ItemRoute(mac: connection.id, liveAgent: item.id)]
+                : [ItemRoute(mac: connection.id, item: item)]
         #endif
     }
 

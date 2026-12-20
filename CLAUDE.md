@@ -25,8 +25,11 @@ down any decision it made.
   - `Sources/TempestKit/`: `Contract/` (the API's Codable types),
     `Keys/` (the phone's keys and the Keychain), `Client/`
     (`CompanionClient`, pinning, pairing, Bonjour), `List/` (the agent
-    list's model) and `Agent/` (the agent screen's model: reading,
-    answering, seen, and the words for each refusal).
+    list's model), `Agent/` (the agent screen's model: reading,
+    answering, seen, and the words for each refusal) and `Terminal/`
+    (a live terminal's model: the stream's frames, the size, who may
+    type, the Ctrl latch, paste, and the words for each refusal). The
+    stream's socket is `Client/TerminalStream.swift`.
 - `.swift-format`: formatting rules for all Swift here.
 - `.github/workflows/ci.yml`: builds the app for the Simulator and runs
   `swift test` on a macOS runner.
@@ -126,7 +129,13 @@ The Simulator has no camera. Debug builds take launch arguments instead:
 the first paired Mac, `-TempestScrollTo <repository or host>` scrolls
 the list there, `-TempestOpenAgent <label or id>` opens that agent's
 screen, and `-TempestDebugSend <text | key:name>` sends that once the
-screen has been read, for screenshots. Pair only with a scratch daemon (as the
+screen has been read, for screenshots. For a live terminal (a shell
+opens as one; `-TempestOpenLive YES` opens an agent's):
+`-TempestTerminalKeyboard YES` brings the keyboard up,
+`-TempestDebugSend <text>` types it (`\r` is Enter; `ctrl` holds Ctrl;
+`paste:<text>` pastes, `\n` a line break), and `-TempestMeasureEcho
+<count>` times that many keys to their echoes in a shell at its prompt
+and prints `TempestEcho: …` (the same as More → Measure key to echo). Pair only with a scratch daemon (as the
 integration tests run one), never the real `tempest` session.
 
 The device does not need the Simulator app open to take a screenshot. Put

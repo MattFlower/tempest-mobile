@@ -333,6 +333,13 @@ final class Scratch: @unchecked Sendable {
             "phones.json", ["phones": phones.filter { $0["id"] as? String != phoneId }])
     }
 
+    /// What "Allow typing into shells" in Settings → Phone does: it writes
+    /// `shellInput` to the companion's `settings.json`, which the daemon
+    /// reads for every frame typed.
+    func allowShells(_ allow: Bool) throws {
+        try writePrivate("settings.json", ["port": Int(port), "shellInput": allow])
+    }
+
     var pairedPhones: [String] {
         ((readJSON("phones.json")?["phones"] as? [[String: Any]]) ?? []).compactMap {
             $0["id"] as? String
@@ -746,6 +753,159 @@ struct IntegrationTests {
         #expect(other.status == .exited && other.keyboard == .none)
         #expect(other.reading == .live && other.screenText.contains("ready"))
         other.setVisible(false)
+    }
+
+    /// Session 8: watch a terminal's output arrive, type into an agent, and
+    /// see a shell refuse typing until the Mac's switch allows it, through
+    /// the model the terminal screen draws from.
+    @MainActor @Test func aTerminalIsWatchedAndTypedInto() async throws {
+        let scratch = try Scratch()
+        defer { scratch.stop() }
+        try scratch.addRepository()
+        try await scratch.start()
+        let vault = KeyVault(store: MemoryStore(), kind: .software)
+        let (codeId, code) = try scratch.showCode()
+        let pairing = try Pairing(code: code, vault: vault)
+        async let allowed: Void = scratch.allow(codeId: codeId, phone: pairing.key)
+        let mac = try await pairing.complete(phoneName: "Integration phone")
+        try await allowed
+        let client = CompanionClient(
+            fingerprint: mac.fingerprint, endpoints: mac.pairedEndpoints,
+            key: try vault.load(mac.keyReference), configuration: .quick())
+        // Without a session the switch is not said; with one, it is off.
+        #expect(try await client.fetchHello().shellInput == nil)
+        let hello = try await client.fetchHelloWithSession()
+        #expect(hello.supports(.terminalStream) && hello.supports(.terminalInput))
+        #expect(hello.shellInput == false)
+        let access = TerminalAccess(hello: hello)
+        #expect(access == TerminalAccess(stream: true, input: true, shellInput: false))
+        let repo = try #require(scratch.repo)
+
+        /// A model in front, with what it drew as text.
+        final class Drawn { var text = "" }
+        func open(_ id: String, agent: Bool) -> (TerminalStreamModel, Drawn) {
+            let model = TerminalStreamModel(terminalID: id, isAgent: agent, access: access) {
+                client
+            }
+            let drawn = Drawn()
+            model.onDraw = { draw in
+                if case .output(let bytes) = draw {
+                    drawn.text += String(decoding: bytes, as: UTF8.self)
+                }
+            }
+            model.setVisible(true)
+            return (model, drawn)
+        }
+
+        // An agent: watched from its repaint, and typed into with no switch.
+        _ = try scratch.startDemoAgent(id: "agent-1", label: "Worker")
+        let (agent, agentScreen) = open("agent-1", agent: true)
+        await eventually("the agent's screen", within: 20) {
+            agent.typing == .allowed && agentScreen.text.contains("ready")
+        }
+        let size = try #require(agent.size)
+        #expect(size.columns > 0 && size.rows > 0 && agent.phase == .live)
+        agent.type(Data("hello there".utf8))
+        agent.type(Data([0x0d]))
+        await eventually("typed into the agent", within: 10) {
+            scratch.agentLog.filter { $0 == "line hello there" }.count == 1
+        }
+        // Its output arrives as it is written.
+        await eventually("the agent's answer", within: 10) {
+            agentScreen.text.contains("did hello there")
+        }
+        #expect(agent.notice == nil, "\(String(describing: agent.notice))")
+        agent.setVisible(false)
+
+        // A shell that prints when told to, then waits at its prompt.
+        let trigger = scratch.dir.appending(path: "build")
+        _ = try scratch.startTerminal(
+            id: "shell-1", kind: "shell", label: "Shell",
+            argv: [
+                "/bin/sh", "-c",
+                "while [ ! -e '\(trigger.path)' ]; do sleep 0.02; done; echo built in 3s; exec /bin/sh",
+            ])
+        let (shell, shellScreen) = open("shell-1", agent: false)
+        await eventually("the shell's screen", within: 20) { shell.phase == .live }
+        #expect(!shellScreen.text.contains("built in 3s"))
+        try #require(FileManager.default.createFile(atPath: trigger.path, contents: nil))
+        await eventually("output arriving", within: 10) {
+            shellScreen.text.contains("built in 3s")
+        }
+
+        // The switch is off: watch-only, and the daemon refuses what a
+        // phone types anyway.
+        await eventually("watch-only", within: 5) { shell.typing == .shellsOff }
+        #expect(!shell.helloIsStale)
+        shell.type(Data("touch pwned\r".utf8))
+        let raw = client.openTerminal(id: "shell-1", history: 0)
+        var updates = raw.updates.makeAsyncIterator()
+        let opening = try await read(&updates, within: 10) {
+            if case .message(.input) = $0 { return true }
+            return false
+        }
+        #expect(opening.last == .message(.input(refused: .shellInputOff)))
+        raw.type(Data("touch pwned\r".utf8))
+        let refusal = try await read(&updates, within: 10) {
+            if case .message(.refused) = $0 { return true }
+            return false
+        }
+        guard case .message(.refused(let kind, _))? = refusal.last else { return }
+        #expect(kind == .shellInputOff)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!FileManager.default.fileExists(atPath: "\(repo)/pwned"))
+
+        // Turned on, on the Mac: the stream says so, `hello` is asked
+        // again, and the shell takes a command.
+        try scratch.allowShells(true)
+        await eventually("the stream saying so", within: 5) { shell.helloIsStale }
+        #expect(shell.typing == .shellsOff, "not before hello agrees")
+        let on = try await client.fetchHelloWithSession()
+        #expect(on.shellInput == true)
+        shell.access = TerminalAccess(hello: on)
+        #expect(shell.typing == .allowed)
+        shell.type(Data("touch typed-from-phone\r".utf8))
+        await eventually("a command run", within: 10) {
+            FileManager.default.fileExists(atPath: "\(repo)/typed-from-phone")
+        }
+        #expect(shell.notice == nil, "\(String(describing: shell.notice))")
+
+        // A key is timed to its echo, as the app's Debug measurement does.
+        let echo = try #require(await shell.measureEcho(count: 20, gap: .milliseconds(20)))
+        print("latency: loopback, \(echo)")
+        #expect(echo.count >= 18, "\(echo)")
+
+        // Turned off again: typing stops at once, on the open stream too.
+        try scratch.allowShells(false)
+        _ = try await read(&updates, within: 10) { $0 == .message(.input(refused: nil)) }
+        await eventually("watch-only again", within: 5) { shell.typing == .shellsOff }
+        raw.type(Data("touch pwned-later\r".utf8))
+        _ = try await read(&updates, within: 10) {
+            if case .message(.refused(.shellInputOff, _)) = $0 { return true }
+            return false
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!FileManager.default.fileExists(atPath: "\(repo)/pwned-later"))
+        raw.close()
+
+        // Its program ends: the stream says so, and is over.
+        try scratch.allowShells(true)
+        shell.access = TerminalAccess(hello: try await client.fetchHelloWithSession())
+        await eventually("typing again", within: 5) { shell.typing == .allowed }
+        shell.type(Data("exit 3\r".utf8))
+        await eventually("the end", within: 10) { shell.phase == .ended(.exited(code: 3)) }
+        #expect(shell.typing == .notNow)
+
+        // Opened once it has ended, it is refused, and tried again.
+        let (after, _) = open("shell-1", agent: false)
+        await eventually("refused", within: 10) {
+            if case .interrupted(let why) = after.phase { return why.contains("ended") }
+            return false
+        }
+        after.setVisible(false)
+        // And one the Mac never had is gone for good.
+        let (never, _) = open("no-such-terminal", agent: false)
+        await eventually("gone", within: 10) { never.phase == .ended(.gone) }
     }
 
     @Test func aWrongCodeIsRefused() async throws {

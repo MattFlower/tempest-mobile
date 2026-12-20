@@ -32,6 +32,11 @@ struct AgentView: View {
         .navigationTitle(item?.label ?? "Agent")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if connection.terminalAccess.stream {
+                NavigationLink(value: ItemRoute(mac: connection.id, liveAgent: agentID)) {
+                    Label("Live terminal", systemImage: "terminal")
+                }
+            }
             Menu("More", systemImage: "ellipsis.circle") {
                 Toggle("Wrap long lines", systemImage: "text.word.spacing", isOn: $wraps)
                 Button("Load earlier output", systemImage: "arrow.up.to.line") {

@@ -8,11 +8,20 @@ struct ItemRoute: Hashable {
     /// Whether the row was an agent's. Kept here, since the item may be
     /// gone from the list by the time the route is drawn.
     var isAgent: Bool
+    /// The live terminal, asked for from an agent's screen.
+    var live = false
 
     init(mac: String, item: ListItem) {
         self.mac = mac
         self.item = item.id
         isAgent = item.isAgent
+    }
+
+    init(mac: String, liveAgent: String) {
+        self.mac = mac
+        item = liveAgent
+        isAgent = true
+        live = true
     }
 }
 
@@ -301,23 +310,28 @@ struct ElapsedText: View {
     }
 }
 
-/// What a row opens: the agent screen, when the Mac's Tempest offers
-/// `read` and the row is an agent's; otherwise what the list knows.
+/// What a row opens, from the Mac's features: an agent's screen where its
+/// Tempest offers `read`, a live terminal for a shell (and for an agent,
+/// from its screen) where it offers `terminal-stream`, and otherwise what
+/// the list knows.
 struct ItemView: View {
     let connection: MacConnection?
     let route: ItemRoute
 
     var body: some View {
-        if let connection, route.isAgent, connection.access.read {
+        if let connection, route.isAgent, !route.live, connection.access.read {
             AgentView(connection: connection, agentID: route.item)
+        } else if let connection, connection.terminalAccess.stream {
+            LiveTerminalView(
+                connection: connection, terminalID: route.item, isAgent: route.isAgent)
         } else {
             ItemPlaceholderView(connection: connection, itemID: route.item)
         }
     }
 }
 
-/// A terminal (session 8 opens those), or an agent of a Mac whose Tempest
-/// can't show it to the phone: what the list knows.
+/// A terminal or an agent of a Mac whose Tempest can't show it to the
+/// phone: what the list knows.
 struct ItemPlaceholderView: View {
     let connection: MacConnection?
     let itemID: String
@@ -344,7 +358,7 @@ struct ItemPlaceholderView: View {
                         Text(
                             item.isAgent
                                 ? "This Mac's Tempest doesn't show agents' screens to the phone. Update Tempest on the Mac to read and answer them here."
-                                : "Opening terminals from the phone comes in a later version."
+                                : "This Mac's Tempest doesn't show terminals to the phone. Update Tempest on the Mac to watch them here."
                         )
                     }
                 }

@@ -5,6 +5,15 @@ import TempestKit
 struct ItemRoute: Hashable {
     var mac: String
     var item: String
+    /// Whether the row was an agent's. Kept here, since the item may be
+    /// gone from the list by the time the route is drawn.
+    var isAgent: Bool
+
+    init(mac: String, item: ListItem) {
+        self.mac = mac
+        self.item = item.id
+        isAgent = item.isAgent
+    }
 }
 
 /// One Mac: its agents and terminals, live, or why they are not shown.
@@ -104,7 +113,7 @@ struct AgentListView: View {
             if !list.needsYou.isEmpty {
                 Section {
                     ForEach(list.needsYou) { item in
-                        NavigationLink(value: ItemRoute(mac: macID, item: item.id)) {
+                        NavigationLink(value: ItemRoute(mac: macID, item: item)) {
                             ItemRow(item: item, showsWorktree: true)
                         }
                     }
@@ -196,7 +205,7 @@ private struct WorktreeRows: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
         ForEach(row.items) { item in
-            NavigationLink(value: ItemRoute(mac: macID, item: item.id)) {
+            NavigationLink(value: ItemRoute(mac: macID, item: item)) {
                 ItemRow(item: item, showsWorktree: false)
             }
         }
@@ -251,7 +260,7 @@ struct ItemRow: View {
             Text("\(Image(systemName: item.isAgent ? "sparkles" : "terminal")) \(item.kindText)")
         ]
         if showsWorktree {
-            parts.append(Text(item.worktreeName ?? item.worktreePath))
+            parts.append(Text(item.worktreeText))
         }
         switch item.background {
         case .noTab: parts.append(Text("\(Image(systemName: "rectangle.dashed")) No tab open"))
@@ -292,8 +301,23 @@ struct ElapsedText: View {
     }
 }
 
-/// Where an agent or terminal will open. Session 7 builds the agent
-/// screen; this says what the list knows.
+/// What a row opens: the agent screen, when the Mac's Tempest offers
+/// `read` and the row is an agent's; otherwise what the list knows.
+struct ItemView: View {
+    let connection: MacConnection?
+    let route: ItemRoute
+
+    var body: some View {
+        if let connection, route.isAgent, connection.access.read {
+            AgentView(connection: connection, agentID: route.item)
+        } else {
+            ItemPlaceholderView(connection: connection, itemID: route.item)
+        }
+    }
+}
+
+/// A terminal (session 8 opens those), or an agent of a Mac whose Tempest
+/// can't show it to the phone: what the list knows.
 struct ItemPlaceholderView: View {
     let connection: MacConnection?
     let itemID: String
@@ -311,14 +335,16 @@ struct ItemPlaceholderView: View {
                             }
                         }
                         LabeledContent("Kind", value: item.kindText)
-                        LabeledContent("Worktree", value: item.worktreeName ?? item.worktreePath)
+                        LabeledContent("Worktree", value: item.worktreeText)
                         if let host = item.host {
                             LabeledContent("Host", value: host)
                         }
                         LabeledContent("On the Mac", value: tabText(item.placement))
                     } footer: {
                         Text(
-                            "Reading and answering \(item.isAgent ? "agents" : "terminals") from the phone comes in a later version."
+                            item.isAgent
+                                ? "This Mac's Tempest doesn't show agents' screens to the phone. Update Tempest on the Mac to read and answer them here."
+                                : "Opening terminals from the phone comes in a later version."
                         )
                     }
                 }

@@ -1,0 +1,421 @@
+import SwiftUI
+import TempestKit
+
+/// One agent: its screen and recent history as text, kept fresh while it
+/// is in front, with a reply box and a row of keys to answer it.
+struct AgentView: View {
+    let connection: MacConnection
+    let agentID: String
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("WrapAgentScreen") private var wraps = true
+    /// What the list last said of it, kept while the list is away
+    /// (reconnecting), for the title and the header.
+    @State private var lastItem: ListItem?
+    @State private var debugSent = false
+
+    var body: some View {
+        let model = connection.screen(for: agentID)
+        let item = connection.list.item(id: agentID) ?? lastItem
+        VStack(spacing: 0) {
+            AgentHeader(item: item, status: model.status, needs: model.needs)
+            if let bar = staleness(model) {
+                Label(bar, systemImage: "wifi.exclamationmark")
+                    .font(.footnote)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.yellow.opacity(0.25))
+            }
+            content(model)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { AnswerBar(model: model) }
+        .navigationTitle(item?.label ?? "Agent")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Menu("More", systemImage: "ellipsis.circle") {
+                Toggle("Wrap long lines", systemImage: "text.word.spacing", isOn: $wraps)
+                Button("Load earlier output", systemImage: "arrow.up.to.line") {
+                    Task { await model.loadHistory() }
+                }
+                .disabled(model.history == .loading)
+                Button("Copy screen", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = model.screenText
+                }
+                .disabled(model.screenText.isEmpty)
+            }
+        }
+        .onAppear { model.setVisible(true) }
+        .onDisappear { model.setVisible(false) }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            // Only an active scene is in front of the user: not the app
+            // switcher, and not under Notification Centre.
+            model.setForeground(phase == .active)
+        }
+        .onChange(of: connection.list.item(id: agentID), initial: true) { _, item in
+            if let item { lastItem = item }
+        }
+        .onChange(of: model.reading) { debugSend(model) }
+    }
+
+    @ViewBuilder private func content(_ model: AgentScreenModel) -> some View {
+        switch model.reading {
+        case .loading:
+            ProgressView("Reading the screen…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .gone(let why) where model.shown == nil:
+            ContentUnavailableView(
+                "Can't be read", systemImage: "questionmark.square.dashed",
+                description: Text(why))
+        case .stale(_, let why) where model.shown == nil:
+            ContentUnavailableView(
+                "Not read yet", systemImage: "wifi.slash", description: Text(why))
+        case .live, .stale, .gone:
+            ScreenTextView(
+                note: historyNote(model), above: model.above, screen: model.screenText,
+                wraps: wraps
+            )
+            .opacity(model.reading == .live ? 1 : 0.55)
+        }
+    }
+
+    /// What to say above the text when it is not what the Mac shows now.
+    private func staleness(_ model: AgentScreenModel) -> String? {
+        switch model.reading {
+        case .stale(let since?, let why):
+            "Not live. Last read at \(since.formatted(date: .omitted, time: .standard)). \(why)"
+        case .gone(let why) where model.shown != nil:
+            why
+        default:
+            nil
+        }
+    }
+
+    private func historyNote(_ model: AgentScreenModel) -> String? {
+        switch model.history {
+        case .none: nil
+        case .loading: model.above.isEmpty ? "Loading earlier output…" : nil
+        case .loaded(complete: false, _):
+            model.status == .working || model.status == .needsInput
+                ? "Earlier output can't be read while the agent is working or asking. It loads when the turn ends."
+                : "The Mac couldn't read all of this agent's earlier output."
+        case .loaded(_, truncated: true): "Older output is cut off here."
+        case .loaded: nil
+        case .failed(let why): "Earlier output couldn't be loaded. \(why)"
+        }
+    }
+
+    /// Debug builds only, for screenshots of a refusal: `-TempestDebugSend
+    /// <text>` sends that once the screen has been read.
+    private func debugSend(_ model: AgentScreenModel) {
+        #if DEBUG
+            guard !debugSent, model.reading == .live,
+                let text = UserDefaults.standard.string(forKey: "TempestDebugSend")
+            else { return }
+            debugSent = true
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                if text.hasPrefix("key:") {
+                    await model.press(Key(rawValue: String(text.dropFirst(4))))
+                } else {
+                    model.draft = text
+                    await model.debugSendAnyway()
+                }
+            }
+        #endif
+    }
+}
+
+/// Status, agent kind and worktree, under the title.
+private struct AgentHeader: View {
+    let item: ListItem?
+    let status: AgentStatus?
+    let needs: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout =
+            typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        layout {
+            HStack(spacing: 6) {
+                StatusDotView(dot: dot)
+                Text(statusText).fontWeight(.medium)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+            if let item {
+                where_(item)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                    .truncationMode(.middle)
+            }
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The screen's status when it has been read, else the list's.
+    private var current: AgentStatus? { status ?? item?.status }
+
+    private var dot: StatusDot? {
+        guard let current else { return nil }
+        // The list knows whether it reports; a status from the screen is
+        // one it reported.
+        if status == nil || status == item?.status { return item?.dot }
+        return StatusDot(status: current, reportsStatus: true)
+    }
+
+    private var statusText: String {
+        guard var item else { return "" }
+        if let current { item.status = current }
+        var text = item.statusText
+        if item.status == .needsInput, let needs = needs ?? item.needs, !needs.isEmpty {
+            text += ": \(needs)"
+        }
+        return text
+    }
+
+    private func where_(_ item: ListItem) -> Text {
+        var text = Text("\(Image(systemName: "sparkles")) \(item.kindText) · \(item.worktreeText)")
+        if let host = item.host {
+            text = Text("\(text) · \(Image(systemName: "globe")) \(host)")
+        }
+        return text
+    }
+}
+
+/// Everything under the screen: what went wrong last, the keys, and the
+/// reply box. What the daemon would refuse is not offered.
+private struct AnswerBar: View {
+    @Bindable var model: AgentScreenModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let notice = model.notice {
+                NoticeView(model: model, notice: notice)
+            }
+            if !model.access.input {
+                quiet(
+                    "Read only. This Mac's Tempest doesn't offer answering from the phone; update Tempest on the Mac."
+                )
+            } else if model.shown != nil {
+                switch model.keyboard {
+                case .all:
+                    KeysRow(model: model, keys: KeysRow.all)
+                    ReplyBox(model: model)
+                case .leavingShellMode:
+                    quiet(
+                        "The phone doesn't type into shells, and what's in this terminal is one or can't be told from one. If it is the agent's own shell mode (!), Esc or ⌫ leaves it."
+                    )
+                    KeysRow(model: model, keys: [.esc, .backspace])
+                case .none:
+                    quiet(
+                        model.refusal == .agentNotRunning
+                            ? "This agent has ended. What it left can still be read."
+                            : "This agent can't be answered from the phone just now.")
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+    }
+
+    private func quiet(_ text: String) -> some View {
+        Text(text).font(.footnote).foregroundStyle(.secondary)
+    }
+}
+
+/// What happened to the last input, in words, and what can be done.
+private struct NoticeView: View {
+    let model: AgentScreenModel
+    let notice: InputNotice
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        // At the largest sizes the words would push the screen they are
+        // about off the display, so they scroll in a box of their own.
+        if typeSize.isAccessibilitySize {
+            ScrollView { words }
+                .frame(maxHeight: 190)
+                .scrollBounceBehavior(.basedOnSize)
+                .background(.yellow.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.yellow.opacity(0.5)))
+        } else {
+            words
+                .background(.yellow.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.yellow.opacity(0.5)))
+        }
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Label(notice.title, systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .symbolRenderingMode(.multicolor)
+                Spacer()
+                Button("Dismiss", systemImage: "xmark") { model.dismissNotice() }
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+            }
+            Text(notice.detail).font(.footnote)
+            switch notice.action {
+            case .retry:
+                Button("Try again") { Task { await model.retry() } }
+                    .buttonStyle(.bordered)
+                    .disabled(model.busy != nil)
+            case .sendAsOneLine:
+                Button("Send as one line") { Task { await model.sendAsOneLine() } }
+                    .buttonStyle(.bordered)
+                    .disabled(model.busy != nil)
+            case nil:
+                EmptyView()
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// Named keys for prompts, scrolling sideways, with Stop set apart at the
+/// end. Each press answers the screen now shown.
+private struct KeysRow: View {
+    let model: AgentScreenModel
+    let keys: [Key]
+    @State private var stopping = false
+
+    /// What prompts ask for first, then the rest of what the daemon offers.
+    static let all: [Key] =
+        [.enter, .esc, .up, .down, .tab, .shiftTab, .digit(1), .digit(2), .digit(3), .yes, .no]
+        + [.space, .backspace, .left, .right]
+        + (4...9).map(Key.digit) + [.digit(0), .pageUp, .pageDown]
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(keys, id: \.self) { key in
+                        Button {
+                            Task { await model.press(key) }
+                        } label: {
+                            Text(Self.cap(key))
+                                .font(.system(.callout, design: .monospaced).weight(.medium))
+                                .frame(minWidth: 30, minHeight: 28)
+                                .opacity(model.busy == .pressing(key) ? 0.3 : 1)
+                                .overlay {
+                                    if model.busy == .pressing(key) { ProgressView() }
+                                }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!model.canPress(key))
+                        .accessibilityLabel(key.name)
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+            // Interrupt and Ctrl-C can end work, so they are behind one
+            // button, away from the keys, and asked about.
+            Button(role: .destructive) {
+                stopping = true
+            } label: {
+                Label("Stop", systemImage: "stop.circle")
+                    .labelStyle(.iconOnly)
+                    .font(.title3)
+                    .frame(minHeight: 28)
+                    .overlay {
+                        if model.busy == .interrupting || model.busy == .pressing(.ctrlC) {
+                            ProgressView()
+                        }
+                    }
+            }
+            .buttonStyle(.bordered)
+            .disabled(!model.canInterrupt)
+            .confirmationDialog(
+                "Stop the agent?", isPresented: $stopping, titleVisibility: .visible
+            ) {
+                Button("Interrupt", role: .destructive) { Task { await model.interrupt() } }
+                Button("Press Ctrl-C", role: .destructive) {
+                    Task { await model.press(.ctrlC) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(
+                    "Interrupt presses Esc until the agent stops what it is doing. Ctrl-C can end the agent itself."
+                )
+            }
+        }
+    }
+
+    static func cap(_ key: Key) -> String {
+        switch key {
+        case .enter: "⏎ Enter"
+        case .esc: "Esc"
+        case .up: "↑"
+        case .down: "↓"
+        case .left: "←"
+        case .right: "→"
+        case .tab: "Tab"
+        case .shiftTab: "⇧Tab"
+        case .space: "Space"
+        case .backspace: "⌫"
+        case .pageUp: "PgUp"
+        case .pageDown: "PgDn"
+        default: key.rawValue
+        }
+    }
+}
+
+/// A message to the agent: typed there, then Enter.
+private struct ReplyBox: View {
+    @Bindable var model: AgentScreenModel
+    @State private var slow = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField(
+                    model.atPrompt ? "Answer the prompt with the keys first" : "Message",
+                    text: $model.draft, axis: .vertical
+                )
+                .lineLimit(1...5)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(.background, in: RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.quaternary))
+                .disabled(model.busy == .sending)
+                Button {
+                    Task { await model.send() }
+                } label: {
+                    if model.busy == .sending {
+                        ProgressView().frame(width: 30, height: 30)
+                    } else {
+                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 30))
+                    }
+                }
+                .disabled(!model.canSend)
+                .accessibilityLabel("Send")
+            }
+            if slow {
+                Text("Waiting: if someone is typing on the Mac, it goes after them.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .task(id: model.busy == .sending) {
+            slow = false
+            guard model.busy == .sending else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { slow = true }
+        }
+    }
+}

@@ -59,6 +59,7 @@ struct ContractTests {
             #expect(hello.servesThisAPI)
             #expect(hello.supports(.events))
             #expect(hello.supports(.terminals))
+            #expect(hello.supports(.read) && hello.supports(.input) && hello.supports(.seen))
         case "pair-request.json": _ = try decoder.decode(PairRequest.self, from: data)
         case "pair-reply.json": _ = try decoder.decode(PairReply.self, from: data)
         case "auth-challenge.json": _ = try decoder.decode(ChallengeReply.self, from: data)
@@ -67,6 +68,23 @@ struct ContractTests {
         case "pairing-code.json":
             _ = try decoder.decode(PairingCode.self, from: data)
             #expect(PairingCode(scanned: String(decoding: data, as: UTF8.self)) != nil)
+        case _ where name.hasPrefix("agent-screen"):
+            let screen = try decoder.decode(AgentScreen.self, from: data)
+            #expect(isKnown(screen.status), "\(screen.status)")
+            #expect(screen.unchanged == (screen.text == nil))
+            #expect(screen.refusal == nil)
+        case "agent-history.json":
+            let history = try decoder.decode(AgentHistory.self, from: data)
+            #expect(!history.text.isEmpty)
+        case "send-request.json": _ = try decoder.decode(SendRequest.self, from: data)
+        case "keys-request.json":
+            let request = try decoder.decode(KeyRequest.self, from: data)
+            #expect(Key.all.contains(request.key))
+        case "interrupt-request.json": _ = try decoder.decode(InterruptRequest.self, from: data)
+        case "seen-request.json": _ = try decoder.decode(SeenRequest.self, from: data)
+        case "seen-reply.json": _ = try decoder.decode(SeenReply.self, from: data)
+        case _ where name.hasPrefix("input-reply"):
+            _ = try decoder.decode(InputReply.self, from: data)
         case _ where name.hasPrefix("vector-"):
             _ = try decoder.decode(Vector.self, from: data)
         case _ where name.hasPrefix("error-"):
@@ -109,6 +127,7 @@ struct ContractTests {
         if case .unknown(let kind) = agent.kind { Issue.record("unknown agent kind \(kind)") }
         #expect(isKnown(agent.placement), "\(String(describing: agent.placement))")
         #expect(agent.reportsStatus != nil, "reportsStatus is sent from 0.37")
+        #expect(agent.turn != nil, "turn is sent from 0.45")
     }
 
     static func expectKnown(_ terminal: Terminal) {
@@ -123,7 +142,7 @@ struct ContractTests {
     }
 
     @Test func thereAreFixtures() {
-        #expect(Contract.fixtures.count >= 30)
+        #expect(Contract.fixtures.count >= 49)
     }
 
     @Test(arguments: Contract.fixtures)
@@ -141,9 +160,42 @@ struct ContractTests {
             "Hello", "WorktreeList", "Worktree", "AgentStatus", "AgentList", "Agent",
             "AgentKind", "Event", "ErrorReply", "ApiError", "PairingCode", "PairRequest",
             "PairReply", "ChallengeReply", "SessionRequest", "SessionReply", "Placement",
-            "TerminalList", "Terminal",
+            "TerminalList", "Terminal", "AgentScreen", "AgentHistory", "SendRequest",
+            "KeyRequest", "Key", "InterruptRequest", "InputReply", "SeenRequest", "SeenReply",
         ]
         #expect(Set(defs.keys) == modelled)
+    }
+
+    /// The keys the app can press are exactly the schema's.
+    @Test func theKeysAreTheSchemas() throws {
+        let schema = try JSONSerialization.jsonObject(
+            with: try Data(contentsOf: Contract.folder.appending(path: "v1.json")))
+        let defs = ((schema as? [String: Any])?["$defs"] as? [String: Any]) ?? [:]
+        let keys = ((defs["Key"] as? [String: Any])?["enum"] as? [String]) ?? []
+        #expect(Key.all.map(\.rawValue) == keys)
+        let kinds = ((defs["AgentKind"] as? [String: Any])?["enum"] as? [String]) ?? []
+        for kind in kinds {
+            if case .unknown = AgentKind(rawValue: kind) { Issue.record("unknown kind \(kind)") }
+        }
+    }
+
+    /// The requests the app makes are the ones the daemon recorded.
+    @Test func requestsEncodeAsRecorded() throws {
+        func same(_ value: some Encodable, _ name: String) throws {
+            let ours = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(value))
+            let theirs = try JSONSerialization.jsonObject(with: try Contract.data(name))
+            #expect(ours as? NSDictionary == theirs as? NSDictionary, "\(name)")
+        }
+        let id = "6f9619ff-8b86-4d01-b42d-00cf4fc964ff"
+        let epoch = "5e1f0c9a3b7d"
+        let screen = try JSONDecoder().decode(
+            AgentScreen.self, from: try Contract.data("agent-screen-prompt.json"))
+        try same(SendRequest(requestId: id, epoch: epoch, text: "hello there"), "send-request.json")
+        try same(
+            KeyRequest(requestId: id, epoch: epoch, screen: screen.screen, key: .esc),
+            "keys-request.json")
+        try same(InterruptRequest(requestId: id, epoch: epoch), "interrupt-request.json")
+        try same(SeenRequest(turn: 1), "seen-request.json")
     }
 
     @Test func pairingVector() throws {

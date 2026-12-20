@@ -7,11 +7,17 @@ whatever tempest3 has today.
 
 | | |
 |---|---|
-| tempest3 commit | `6616562` (Companion: everything the sidebar shows, PR #81) |
-| Tempest version | 0.36.0 (`Cargo.toml` at that commit; the API guide calls what it added "from 0.37", the release it goes into) |
-| Vendored | 2026-12-06, session 6 |
+| tempest3 commit | `16aa217` (main on 2026-12-20) |
+| Tempest version | 0.52.0 (`Cargo.toml` at that commit) |
+| Vendored | 2026-12-20, session 7 |
 
-Earlier: `1a32a9a` (Tempest 0.30.0), vendored 2026-12-03 in session 5.
+What it adds to the copy before it: reading and answering an agent
+(tempest3 PR #147, `f6b726c`: features `read`, `input` and `seen`, a
+worktree's `title`, an agent's `turn`, and the error kinds that go with
+them; the API guide calls it "from 0.45"), and `vibe` as an agent kind.
+
+Earlier: `6616562` (Tempest 0.36.0, PR #81), vendored 2026-12-06 in
+session 6; `1a32a9a` (Tempest 0.30.0), vendored 2026-12-03 in session 5.
 
 `swift test` decodes every file in `fixtures/` (a test walks the folder, so
 a new fixture is covered without a new test), and reproduces

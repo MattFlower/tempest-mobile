@@ -52,8 +52,11 @@ final class AppModel {
             return
         }
         if let existing = connections.firstIndex(where: { $0.id == mac.id }) {
-            connections[existing].stop()
-            connections.remove(at: existing)
+            // Out of the list first: stopping saves a listed Mac's last-seen
+            // time, and saving the old record over the new one would delete
+            // the key just made.
+            let old = connections.remove(at: existing)
+            old.stop()
         }
         let connection = MacConnection(mac: mac, owner: self)
         connections.append(connection)
@@ -139,7 +142,12 @@ final class MacConnection: Identifiable {
     var mac: PairedMac
     private(set) var link: Link = .idle
     private(set) var live = LiveState()
-    private(set) var hello: Hello?
+    private(set) var hello: Hello? {
+        didSet { screens.values.forEach { $0.access = access } }
+    }
+    /// The agents that have been opened, by id: each keeps its screen, its
+    /// draft and an input still unanswered while the user is elsewhere.
+    @ObservationIgnored private var screens: [String: AgentScreenModel] = [:]
     /// When the Mac was last heard from: any message on a connection, or
     /// a list fetched. From the Keychain until the first connection.
     private(set) var lastSeen: Date?
@@ -157,6 +165,30 @@ final class MacConnection: Identifiable {
     var isConnected: Bool {
         if case .connected = link { return true }
         return false
+    }
+
+    /// What the phone may do with this Mac's agents, from `hello`'s features.
+    var access: AgentAccess { AgentAccess(hello: hello) }
+
+    /// The model behind one agent's screen, made when it is first opened.
+    /// It talks through whichever client is current, so it outlives a
+    /// reconnection.
+    func screen(for agentID: String) -> AgentScreenModel {
+        if let model = screens[agentID] { return model }
+        let model = AgentScreenModel(agentID: agentID, access: access) { [weak self] in
+            self?.client
+        }
+        model.agentChanged(live.agents.first { $0.id == agentID })
+        screens[agentID] = model
+        return model
+    }
+
+    /// Tell the opened agents what the Mac says of them now: a change is
+    /// their cue to read the screen at once.
+    private func tellScreens() {
+        for (id, model) in screens {
+            model.agentChanged(live.agents.first { $0.id == id })
+        }
     }
 
     /// The list to draw, from what the Mac has said. Only drawn while
@@ -235,6 +267,10 @@ final class MacConnection: Identifiable {
                 case .event(let event):
                     live.apply(event)
                     lastSeen = Date()
+                    switch event {
+                    case .agent, .agentRemoved, .snapshot: tellScreens()
+                    default: break
+                    }
                 case .heartbeat:
                     lastSeen = Date()
                 case .disconnected(let error):
@@ -254,6 +290,7 @@ final class MacConnection: Identifiable {
                     }
                     live = polled
                     lastSeen = Date()
+                    tellScreens()
                     if let endpoint = await client.endpoint { link = .connected(endpoint) }
                 } catch {
                     show(CompanionError.from(error))

@@ -103,6 +103,9 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, TerminalViewDelegate
         bar = TerminalKeyBar()
         super.init(frame: .zero)
 
+        // SwiftTerm prints what is typed when its debugging variable is in
+        // the environment. Typed bytes are never logged here.
+        SwiftTerm.TerminalView.textInputDebugEnabled = false
         terminal.font = Self.font
         terminal.terminalDelegate = self
         // Touches select and scroll here; they are not the Mac's mouse.

@@ -764,6 +764,21 @@ are still to come; the session is ticked when they are in):
   scrolling, typing into a stand-in agent and into a shell, the switch
   turned off while watching, a window resized on the Mac, the paste
   question, light and dark.
+- **Left as they are, on purpose:**
+  - Fit to width stops at 6 pt letters: a terminal more than about twice
+    the phone's width starts at half scale and pans. A pinch brings all
+    of it in.
+  - A plain drop keeps its session, and only a 4401 or a 401 asks for a
+    new one: a session the daemon still honours is not thrown away.
+  - Output the phone cannot draw fast enough waits in memory. Dropping
+    frames on the phone would spoil the screen; the daemon's limits on
+    slow consumers are session 10's.
+  - The latency measurement times a key to the next output, whatever it
+    is, so it is for a quiet shell at its prompt.
+  - A change of the stream's `input` hint clears a refusal's notice: the
+    line under the terminal then says what is and is not typed.
+  - SwiftTerm prints what is typed when `SWIFTTERM_TEXT_INPUT_DEBUG=1` is
+    in the environment. The app turns that off when a terminal opens.
 - **Awkward in the contract, none of it blocking:**
   - A refusal before the stream opens carries its `kind` in the HTTP body,
     which `URLSessionWebSocketTask` cannot read: the phone has the status

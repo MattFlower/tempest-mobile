@@ -1,0 +1,31 @@
+<!-- The iPhone and iPad app icon. The wedges are those of Tempest's Mac icon;
+     its black square fills the whole canvas here, since iOS cuts the corners
+     itself and allows no transparency. After a change, from ios/Art:
+
+       rsvg-convert -w 4096 -h 4096 AppIcon.svg | magick - -filter box \
+         -resize 1024x1024 -alpha off -strip PNG24:../App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
+     Drawn large without smoothing and then reduced, so that no hairline
+     shows between two wedges. -->
+<svg viewBox="0 0 512 512" width="1024" height="1024" xmlns="http://www.w3.org/2000/svg">
+  <rect width="512" height="512" fill="#0d0d0d"/>
+  <g transform="translate(256 256) scale(0.8046) translate(-256 -234)" shape-rendering="crispEdges">
+    <polygon points="256,16 280,17 259,267 256,267" fill="#5566ff"/>
+    <polygon points="280,17 352,22 269,269 259,267" fill="#2222ff"/>
+    <polygon points="352,22 434,62 280,275 269,269" fill="#5566ff"/>
+    <polygon points="434,62 486,132 288,283 280,275" fill="#2222ff"/>
+    <polygon points="486,132 502,218 294,293 288,283" fill="#5566ff"/>
+    <polygon points="502,218 492,306 296,307 294,293" fill="#2222ff"/>
+    <polygon points="492,306 456,382 293,321 296,307" fill="#5566ff"/>
+    <polygon points="456,382 332,448 275,342 293,321" fill="#2222ff"/>
+    <polygon points="332,448 256,452 256,347 275,342" fill="#ffdd00"/>
+    <polygon points="256,452 180,448 237,342 256,347" fill="#2222ff"/>
+    <polygon points="180,448 56,382 219,321 237,342" fill="#5566ff"/>
+    <polygon points="56,382 20,306 216,307 219,321" fill="#2222ff"/>
+    <polygon points="20,306 10,218 218,293 216,307" fill="#5566ff"/>
+    <polygon points="10,218 26,132 224,283 218,293" fill="#2222ff"/>
+    <polygon points="26,132 78,62 232,275 224,283" fill="#5566ff"/>
+    <polygon points="78,62 160,22 243,269 232,275" fill="#2222ff"/>
+    <polygon points="160,22 256,16 256,267 243,269" fill="#5566ff"/>
+  </g>
+</svg>

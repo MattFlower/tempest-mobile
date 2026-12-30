@@ -73,6 +73,8 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, TerminalViewDelegate
     private let terminal: MirrorTerminalView
     private let bar: TerminalKeyBar
     private let noKeyboard = UIView(frame: .zero)
+    /// Rests on the keyboard's top edge, or on the bottom of this view.
+    private let keyboardEdge = UIView()
     private var size = TerminalSize(columns: 80, rows: 24)
     private var takesKeys = false
     private var laidOutWidth: CGFloat = 0
@@ -127,6 +129,17 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, TerminalViewDelegate
         scroll.addSubview(canvas)
         canvas.addSubview(terminal)
         addSubview(scroll)
+
+        keyboardEdge.isHidden = true
+        keyboardEdge.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(keyboardEdge)
+        keyboardLayoutGuide.usesBottomSafeArea = false
+        NSLayoutConstraint.activate([
+            keyboardEdge.leadingAnchor.constraint(equalTo: leadingAnchor),
+            keyboardEdge.widthAnchor.constraint(equalToConstant: 1),
+            keyboardEdge.heightAnchor.constraint(equalToConstant: 1),
+            keyboardEdge.topAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
+        ])
 
         bar.onKey = { [weak self] key in self?.pressed(key) }
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: TerminalHostView, _) in
@@ -217,7 +230,12 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, TerminalViewDelegate
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        scroll.frame = bounds
+        // SwiftUI makes room for the keyboard, but can miss it when the
+        // phone is folded with the keyboard up. Whatever the keyboard still
+        // covers is taken off here, so that the prompt is never behind it.
+        var room = bounds
+        room.size.height = min(max(keyboardEdge.frame.minY, 0), bounds.height)
+        scroll.frame = room
         if bounds.width != laidOutWidth {
             // Turned on its side, or first laid out: fit again.
             let first = laidOutWidth == 0
@@ -385,9 +403,10 @@ final class TerminalKeyBar: UIInputView {
 
         let row = UIStackView()
         row.axis = .horizontal
-        // Close enough that all four arrows show on the narrowest screen, the
-        // outer one of an iPhone Duo, which has its toolbar down the side.
-        row.spacing = 5
+        // Close enough that every key up to del shows on the narrowest
+        // screen, the outer one of an iPhone Duo, which has its toolbar down
+        // the side.
+        row.spacing = 4
         row.alignment = .center
         let keys: [(Key, String, String?, String)] = [
             (.key(.esc), "esc", nil, "Escape"),
@@ -397,6 +416,7 @@ final class TerminalKeyBar: UIInputView {
             (.key(.down), "", "arrow.down", "Down"),
             (.key(.up), "", "arrow.up", "Up"),
             (.key(.right), "", "arrow.right", "Right"),
+            (.key(.delete), "del", nil, "Delete forward"),
             (.paste, "", "doc.on.clipboard", "Paste"),
             (.key(.character("|")), "|", nil, "Pipe"),
             (.key(.character("~")), "~", nil, "Tilde"),
@@ -445,7 +465,7 @@ final class TerminalKeyBar: UIInputView {
     private func makeButton(_ key: Key, title: String, symbol: String?, name: String) -> UIButton {
         var look = UIButton.Configuration.gray()
         look.cornerStyle = .medium
-        look.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 8, bottom: 7, trailing: 8)
+        look.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 6, bottom: 7, trailing: 6)
         look.baseForegroundColor = .label
         if let symbol {
             look.image = UIImage(
@@ -453,7 +473,7 @@ final class TerminalKeyBar: UIInputView {
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
         } else {
             var text = AttributedString(title)
-            text.font = UIFont.monospacedSystemFont(ofSize: 15, weight: .medium)
+            text.font = UIFont.monospacedSystemFont(ofSize: 14, weight: .medium)
             look.attributedTitle = text
         }
         let button = UIButton(configuration: look)

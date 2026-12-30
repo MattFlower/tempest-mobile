@@ -8,6 +8,9 @@ public enum TerminalKey: Sendable, Hashable {
     case down
     case left
     case right
+    /// Delete forward, the character under the cursor. The phone's own
+    /// keyboard has only the other one, Backspace.
+    case delete
     /// A character the phone's keyboard keeps two screens away.
     case character(Character)
 
@@ -22,6 +25,7 @@ public enum TerminalKey: Sendable, Hashable {
         case .down: return Data(lead + [0x42])
         case .right: return Data(lead + [0x43])
         case .left: return Data(lead + [0x44])
+        case .delete: return Data([0x1b, 0x5b, 0x33, 0x7e])
         case .character(let character): return Data(String(character).utf8)
         }
     }
@@ -34,6 +38,7 @@ public enum TerminalKey: Sendable, Hashable {
         case .down: "Down"
         case .left: "Left"
         case .right: "Right"
+        case .delete: "Delete forward"
         case .character(let character): String(character)
         }
     }

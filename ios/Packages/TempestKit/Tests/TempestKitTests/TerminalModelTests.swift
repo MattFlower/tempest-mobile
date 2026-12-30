@@ -532,6 +532,7 @@ struct TerminalModelTests {
             String(decoding: key.bytes(applicationCursor: app), as: UTF8.self)
         }
         #expect(bytes(.esc) == "\u{1b}" && bytes(.tab) == "\t")
+        #expect(bytes(.delete) == "\u{1b}[3~" && bytes(.delete, app: true) == "\u{1b}[3~")
         #expect(bytes(.up) == "\u{1b}[A" && bytes(.down) == "\u{1b}[B")
         #expect(bytes(.right) == "\u{1b}[C" && bytes(.left) == "\u{1b}[D")
         #expect(bytes(.up, app: true) == "\u{1b}OA" && bytes(.left, app: true) == "\u{1b}OD")

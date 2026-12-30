@@ -895,8 +895,9 @@ Tempest itself closed.
 
 - iPad: a `NavigationSplitView` with the list beside the agent or
   terminal; a hardware keyboard in the terminal.
-- Tempest's dark and light palettes (tempest3 `app_view/theme.rs`), the
-  app icon from `tempest3/assets`.
+- Tempest's dark and light palettes (tempest3 `app_view/theme.rs`).
+- The app icon: done 2026-12-30, ahead of the session. `ios/Art/AppIcon.svg`
+  is the Mac icon's own artwork, filling the square.
 - Accessibility: Dynamic Type, VoiceOver labels for status dots,
   contrast. Haptics for sending and interrupting.
 - An optional Face ID lock on opening the app (session 5 chose no

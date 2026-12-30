@@ -15,6 +15,8 @@ down any decision it made.
   Bundle id `net.gotempest.Mobile`, "Tempest" on the home screen, iOS 26,
   team `24P9P34MKT`. Extensions use ids under the app's
   (`net.gotempest.Mobile.NotificationService`).
+- `ios/Art/AppIcon.svg`: the app icon's source. How to make the PNG in
+  `App/Assets.xcassets` from it is at its top.
 - `ios/Packages/TempestKit/`: a Swift package with no UI: the API client,
   models, pairing, keys. It builds for macOS too, so `swift test` runs
   without a Simulator.

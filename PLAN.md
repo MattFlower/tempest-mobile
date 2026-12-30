@@ -689,7 +689,7 @@ the `vibe` agent kind.
     two by matching lines.
   - The worktree title is on `Worktree` only.
 
-#### Session 8: Live terminals
+#### Session 8: Live terminals [both] — done 2026-12-30
 
 - Daemon: the terminal stream WebSocket over `terminal.attach` in a mode
   that does not resize the desktop's terminal (check what `observe`,
@@ -705,11 +705,9 @@ Done: watch a build scroll by in real time, and type into a shell.
 
 **The daemon half** is tempest3 PR #178 ("Companion: live terminal streams
 and typing, with a switch for shells"), merged as `79e1412`. The app's
-contract is vendored from that commit (Tempest 0.52.0; no release has it
-yet, so the real phone needs Tempest Dev built from `main`).
+contract is vendored from that commit. Releases have it since 0.53.0.
 
-**The app half, as built** (the real-device check and its latency numbers
-are still to come; the session is ticked when they are in):
+**The app half, as built:**
 
 - **Gating:** a shell opens live with `terminal-stream`, and an agent's
   screen gets a "Live terminal" button; the keyboard needs
@@ -729,8 +727,14 @@ are still to come; the session is ticked when they are in):
   focus) are never sent: the terminal on the Mac answers its program.
   Touches select and scroll; they are not the Mac's mouse.
 - **The bar above the keyboard:** esc, a sticky ctrl (lit, for one key),
-  tab, ← ↓ ↑ →, paste, then `|` `~` `/` `-` by scrolling, and a key that
-  hides the keyboard. The arrows follow the program's cursor-key mode.
+  tab, ← ↓ ↑ →, del (forward delete: the phone's keyboard has only
+  Backspace), then paste, `|` `~` `/` `-` by scrolling, and a key that
+  hides the keyboard. The arrows follow the program's cursor-key mode. The
+  keys are sized so that all up to del show on an iPhone Duo's outer
+  screen, the narrowest.
+- **Room for the keyboard** is SwiftUI's to make, but the terminal also
+  measures what the keyboard still covers and stays above it, so that the
+  prompt is not hidden when SwiftUI misses it.
 - **Paste:** one line with no line break is typed at once. Anything with a
   line break asks first, saying how many lines and whether they will run
   as commands (bracketed paste or not). A paste goes in one frame (16 KiB)
@@ -758,12 +762,28 @@ are still to come; the session is ticked when they are in):
 - **Latency, key to echo,** by a Debug-only measurement (More → Measure
   key to echo, or `-TempestMeasureEcho <count>`: `x` then Backspace, timed
   to the next output). Loopback, Simulator to a scratch daemon on the same
-  Mac, 100 keys: median 1.5 ms, 95th percentile 1.9 ms. Wi-Fi and
-  Tailscale on cellular: to be measured on the real phone.
+  Mac, 100 keys: median 1.5 ms, 95th percentile 1.9 ms. An iPhone Duo to
+  the installed Tempest, 100 keys each:
+
+  | Network | Median | 95th percentile | Slowest |
+  | --- | --- | --- | --- |
+  | Wi-Fi | 10.7 ms | 74.4 ms | 197.0 ms |
+  | Cellular, over WireGuard | 57.4 ms | 220.3 ms | 581.7 ms |
+
+  The user's VPN is WireGuard, so Tailscale has not been measured.
 - **Checked in the Simulator** against a scratch daemon: a build
   scrolling, typing into a stand-in agent and into a shell, the switch
   turned off while watching, a window resized on the Mac, the paste
   question, light and dark.
+- **The real iPhone, 2026-12-30:** checked by the user on an iPhone Duo
+  against the installed Tempest 0.61.0. Scrolling 100,000 lines, typing
+  into an agent and the shell switch all worked. Once, on the first fold
+  with the keyboard up, the prompt was left behind the keyboard; it did not
+  happen again. The same picture came from turning SwiftUI's keyboard room
+  off in the Simulator, and the terminal's own measuring (above) puts it
+  right there. The fold itself was not reproduced. A terminal with the run
+  pane open under it on the Mac is shorter on the phone too: it has the
+  Mac's rows, on purpose.
 - **Left as they are, on purpose:**
   - Fit to width stops at 6 pt letters: a terminal more than about twice
     the phone's width starts at half scale and pans. A pinch brings all

@@ -385,7 +385,9 @@ final class TerminalKeyBar: UIInputView {
 
         let row = UIStackView()
         row.axis = .horizontal
-        row.spacing = 6
+        // Close enough that all four arrows show on the narrowest screen, the
+        // outer one of an iPhone Duo, which has its toolbar down the side.
+        row.spacing = 5
         row.alignment = .center
         let keys: [(Key, String, String?, String)] = [
             (.key(.esc), "esc", nil, "Escape"),
@@ -443,7 +445,7 @@ final class TerminalKeyBar: UIInputView {
     private func makeButton(_ key: Key, title: String, symbol: String?, name: String) -> UIButton {
         var look = UIButton.Configuration.gray()
         look.cornerStyle = .medium
-        look.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 11, bottom: 7, trailing: 11)
+        look.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 8, bottom: 7, trailing: 8)
         look.baseForegroundColor = .label
         if let symbol {
             look.image = UIImage(

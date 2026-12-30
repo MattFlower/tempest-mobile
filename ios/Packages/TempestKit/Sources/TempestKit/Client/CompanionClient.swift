@@ -41,7 +41,7 @@ public actor CompanionClient {
     public nonisolated let phoneId: String
     private let key: any PhoneKey
     let configuration: ClientConfiguration
-    private let urlSession: URLSession
+    let urlSession: URLSession
     private let pinning: PinningDelegate
 
     private var paired: [Endpoint]
@@ -182,6 +182,17 @@ public actor CompanionClient {
             self.hello = hello
             return hello
         }
+    }
+
+    /// `GET /v1/hello` asked with a session, refreshing `hello`. Only then
+    /// does the daemon say `shellInput`, how "Allow typing into shells"
+    /// stands on the Mac. It is read when asked: ask again when the app
+    /// comes to the front.
+    public func fetchHelloWithSession() async throws -> Hello {
+        let hello = try await authorized(Hello.self, "GET", "/v1/hello")
+        guard hello.name == "tempest-companion" else { throw CompanionError.unreachable }
+        self.hello = hello
+        return hello
     }
 
     public func agents() async throws -> [Agent] {
@@ -346,7 +357,7 @@ public actor CompanionClient {
         }
     }
 
-    private enum Drop: Error {
+    enum Drop: Error {
         /// The session ended (close code 4401, or 401 at the handshake).
         case sessionEnded
         /// The daemon refused to resume (400 at the handshake), or the
@@ -354,6 +365,9 @@ public actor CompanionClient {
         case resumeRefused
         /// No message for `silenceTimeout`.
         case silent
+        /// A terminal's stream was refused before it opened, with this
+        /// HTTP status.
+        case refused(Int)
     }
 
     private func runEvents(_ out: AsyncStream<StreamUpdate>.Continuation) async {
@@ -382,8 +396,7 @@ public actor CompanionClient {
                 out.yield(.disconnected(failure))
                 if case .api(let api, _) = failure, api.kind == .notPaired { break }
                 if failure == .apiNotServed { break }
-                if case .transport = failure { endpoint = nil }
-                if failure == .unreachable || failure == .wrongCertificate { endpoint = nil }
+                forgetEndpoint(after: failure)
                 await pause(failures)
                 failures += 1
             }
@@ -391,12 +404,19 @@ public actor CompanionClient {
         out.finish()
     }
 
-    private static func streamError(_ error: any Error) -> CompanionError {
+    /// After a failure that says the address may be wrong, look for the Mac
+    /// again next time.
+    func forgetEndpoint(after failure: CompanionError) {
+        if case .transport = failure { endpoint = nil }
+        if failure == .unreachable || failure == .wrongCertificate { endpoint = nil }
+    }
+
+    static func streamError(_ error: any Error) -> CompanionError {
         if case Drop.silent = error { return .transport(.timedOut) }
         return CompanionError.from(error)
     }
 
-    private func pause(_ failures: Int) async {
+    func pause(_ failures: Int) async {
         let delay = min(
             configuration.maxRetry, configuration.firstRetry * pow(2, Double(min(failures, 16))))
         let jittered = delay * Double.random(in: 0.8...1.2)
@@ -483,7 +503,7 @@ public actor CompanionClient {
     }
 
     /// The next message, or `Drop.silent` after `silenceTimeout`.
-    private nonisolated func receive(
+    nonisolated func receive(
         _ socket: URLSessionWebSocketTask
     ) async throws -> URLSessionWebSocketTask.Message {
         let timeout = configuration.silenceTimeout

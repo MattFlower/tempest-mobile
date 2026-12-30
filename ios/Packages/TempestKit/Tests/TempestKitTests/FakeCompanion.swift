@@ -34,7 +34,14 @@ final class FakeCompanion: Sendable {
         /// What `hello` offers.
         var features = [
             "worktrees", "agents", "events", "pairing", "terminals", "read", "input", "seen",
+            "terminal-stream", "terminal-input",
         ]
+        /// "Allow typing into shells", as `hello` says it to a session.
+        var shellInput = false
+        /// Each terminal stream asked for, refused or not: "<id> history=<n>".
+        var streamConnections: [String] = []
+        /// Error kinds to refuse the next stream handshakes with, in order.
+        var streamRefusals: [String] = []
         /// This run of the "daemon", which input must name.
         var epoch = "fake-epoch"
         /// What each agent's screen shows, by agent id.
@@ -55,6 +62,7 @@ final class FakeCompanion: Sendable {
         var dropInputs = 0
         /// The turns marked seen, by agent id.
         var seen: [String: UInt64] = [:]
+        var streamsOpened = 0
     }
 
     /// What an input request came to: what it asked (the daemon keeps a
@@ -87,6 +95,9 @@ final class FakeCompanion: Sendable {
     /// its query items.
     private let events: Mutex<(@Sendable (Int, [String: String], EventSocket) async -> Void)?> =
         Mutex(nil)
+    /// Scripts each terminal stream that opens; called with its index from
+    /// 0 among those that opened, and the terminal's id.
+    private let streams: Mutex<(@Sendable (Int, String, EventSocket) async -> Void)?> = Mutex(nil)
 
     var port: UInt16 { listener.port?.rawValue ?? 0 }
     var endpoint: Endpoint { Endpoint(host: "127.0.0.1", port: port) }
@@ -126,6 +137,10 @@ final class FakeCompanion: Sendable {
     func onEvents(_ script: @escaping @Sendable (Int, [String: String], EventSocket) async -> Void)
     {
         events.withLock { $0 = script }
+    }
+
+    func onStream(_ script: @escaping @Sendable (Int, String, EventSocket) async -> Void) {
+        streams.withLock { $0 = script }
     }
 
     func register(_ key: any PhoneKey) {
@@ -194,13 +209,13 @@ final class FakeCompanion: Sendable {
     private func route(_ request: Request) -> (Int, Any) {
         switch (request.method, request.path) {
         case ("GET", "/v1/hello"):
-            return (
-                200,
-                [
-                    "name": "tempest-companion", "version": "", "apiVersions": ["v1"],
-                    "features": state.withLock { $0.features },
-                ]
-            )
+            var hello: [String: Any] = [
+                "name": "tempest-companion", "version": "", "apiVersions": ["v1"],
+                "features": state.withLock { $0.features },
+            ]
+            // Only a caller with a session is told how the switch stands.
+            if authorized(request) { hello["shellInput"] = state.withLock { $0.shellInput } }
+            return (200, hello)
         case ("POST", "/v1/auth/challenge"):
             let challenge = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
                 .base64EncodedString()
@@ -474,9 +489,59 @@ final class FakeCompanion: Sendable {
 
     // MARK: WebSocket
 
+    /// "/v1/terminals/<id>/stream", the id percent-encoded.
+    private static func streamID(_ request: Request) -> String? {
+        let parts = request.rawPath.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 5, parts[1] == "v1", parts[2] == "terminals", parts[4] == "stream"
+        else { return nil }
+        return String(parts[3]).removingPercentEncoding
+    }
+
+    private func accept(_ connection: NWConnection, _ request: Request) async {
+        let key = request.headers["sec-websocket-key"] ?? ""
+        let accept = Data(
+            Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))
+        ).base64EncodedString()
+        let head =
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            + "Sec-WebSocket-Accept: \(accept)\r\n\r\n"
+        await Self.write(connection, Data(head.utf8))
+    }
+
+    private func stream(_ connection: NWConnection, _ request: Request, id: String) async {
+        let (refusal, index): (String?, Int) = state.withLock { state in
+            state.streamConnections.append("\(id) history=\(request.query["history"] ?? "-")")
+            if !state.features.contains("terminal-stream") { return ("not_found", 0) }
+            if !state.streamRefusals.isEmpty { return (state.streamRefusals.removeFirst(), 0) }
+            state.streamsOpened += 1
+            return (nil, state.streamsOpened - 1)
+        }
+        if let refusal {
+            let (status, body) =
+                refusal == "not_found" ? Self.error(404, refusal) : Self.refusal(refusal)
+            await Self.write(connection, Self.response(status, body))
+            connection.cancel()
+            return
+        }
+        await accept(connection, request)
+        if let script = streams.withLock({ $0 }) {
+            await script(index, id, EventSocket(connection: connection))
+        }
+    }
+
     private func upgrade(_ connection: NWConnection, _ request: Request) async {
-        guard request.path == "/v1/events", authorized(request) else {
+        guard authorized(request) else {
             let (status, body) = Self.error(401, "unauthorized")
+            await Self.write(connection, Self.response(status, body))
+            connection.cancel()
+            return
+        }
+        if let id = Self.streamID(request) {
+            await stream(connection, request, id: id)
+            return
+        }
+        guard request.path == "/v1/events" else {
+            let (status, body) = Self.error(404, "not_found")
             await Self.write(connection, Self.response(status, body))
             connection.cancel()
             return
@@ -493,14 +558,7 @@ final class FakeCompanion: Sendable {
             connection.cancel()
             return
         }
-        let key = request.headers["sec-websocket-key"] ?? ""
-        let accept = Data(
-            Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))
-        ).base64EncodedString()
-        let head =
-            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-            + "Sec-WebSocket-Accept: \(accept)\r\n\r\n"
-        await Self.write(connection, Data(head.utf8))
+        await accept(connection, request)
         let socket = EventSocket(connection: connection)
         if let script = events.withLock({ $0 }) {
             await script(index, request.query, socket)
@@ -532,6 +590,64 @@ struct EventSocket: Sendable {
     /// Drop the connection with no close frame, as a network failure would.
     func drop() {
         connection.cancel()
+    }
+
+    func send(_ message: StreamMessage) async {
+        let data = (try? JSONEncoder().encode(message)) ?? Data()
+        await send(String(decoding: data, as: UTF8.self))
+    }
+
+    /// A binary frame: a terminal's output.
+    func send(output: Data) async {
+        await FakeCompanion.write(connection, Self.frame(opcode: 0x2, output))
+    }
+
+    func send(output text: String) async {
+        await send(output: Data(text.utf8))
+    }
+
+    /// The next binary frame the client typed; nil once it has gone away
+    /// or closed. Other frames from it are skipped.
+    func typed() async -> Data? {
+        while true {
+            guard let head = await read(2) else { return nil }
+            let opcode = head[0] & 0x0f
+            let masked = head[1] & 0x80 != 0
+            var length = Int(head[1] & 0x7f)
+            if length == 126 {
+                guard let more = await read(2) else { return nil }
+                length = Int(more[0]) << 8 | Int(more[1])
+            } else if length == 127 {
+                guard let more = await read(8) else { return nil }
+                length = more.reduce(0) { $0 << 8 | Int($1) }
+            }
+            var mask: [UInt8] = [0, 0, 0, 0]
+            if masked {
+                guard let key = await read(4) else { return nil }
+                mask = key
+            }
+            guard var payload = await read(length) else { return nil }
+            for index in payload.indices { payload[index] ^= mask[index % 4] }
+            switch opcode {
+            case 0x2: return Data(payload)
+            case 0x8: return nil
+            default: continue
+            }
+        }
+    }
+
+    private func read(_ count: Int) async -> [UInt8]? {
+        guard count > 0 else { return [] }
+        return await withCheckedContinuation { continuation in
+            connection.receive(minimumIncompleteLength: count, maximumLength: count) {
+                data, _, _, _ in
+                if let data, data.count == count {
+                    continuation.resume(returning: [UInt8](data))
+                } else {
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
     }
 
     /// Hold the connection open until the client goes away.

@@ -28,12 +28,16 @@ public struct AgentAccess: Sendable, Equatable {
     public enum Destination: Sendable, Equatable {
         /// The agent screen.
         case agent
-        /// What the list knows, and no more: a terminal (session 8), or an
-        /// agent of a Mac whose Tempest does not offer `read`.
+        /// The live terminal: a shell's, or an agent's when the Mac's
+        /// Tempest offers `terminal-stream` and not `read`.
+        case terminal
+        /// What the list knows, and no more, for a Mac whose Tempest
+        /// offers neither.
         case placeholder
     }
 
+    /// Where a row leads on a Mac without live terminals.
     public func destination(for item: ListItem) -> Destination {
-        item.isAgent && read ? .agent : .placeholder
+        destination(for: item, terminals: .none)
     }
 }

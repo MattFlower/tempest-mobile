@@ -101,8 +101,11 @@ devices:
 
 # Build, install and start the app on your iPhone. Needs TEMPEST_PHONE (see `just devices`).
 phone: _need-phone generate
-    {{ xcodebuild }} -destination 'generic/platform=iOS' \
-      -derivedDataPath build/DerivedDataDevice -allowProvisioningUpdates build
+    # Built for this phone by name, not for any iPhone: only then does Xcode
+    # register a new one with the team and put it in the profile.
+    {{ xcodebuild }} -destination "platform=iOS,name={{ phone }}" \
+      -derivedDataPath build/DerivedDataDevice \
+      -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
     xcrun devicectl device install app --device "{{ phone }}" \
       build/DerivedDataDevice/Build/Products/Debug-iphoneos/Tempest.app
     xcrun devicectl device process launch --terminate-existing --device "{{ phone }}" {{ bundle }}

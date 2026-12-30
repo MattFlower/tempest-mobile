@@ -96,7 +96,15 @@ final class AppModel {
 
     func becameActive() {
         active = true
-        connections.forEach { $0.start() }
+        for connection in connections {
+            // One already running is asked how the Mac's switches stand
+            // now; one that was stopped asks as it starts.
+            if connection.isRunning {
+                Task { await connection.refreshHello() }
+            } else {
+                connection.start()
+            }
+        }
         updateBonjour()
     }
 
@@ -169,6 +177,24 @@ final class MacConnection: Identifiable {
 
     /// What the phone may do with this Mac's agents, from `hello`'s features.
     var access: AgentAccess { AgentAccess(hello: hello) }
+
+    /// What it may do with live terminals: `hello`'s features, and whether
+    /// the Mac allows typing into shells.
+    var terminalAccess: TerminalAccess { TerminalAccess(hello: hello) }
+
+    /// Where a terminal's stream is opened: whichever client is current.
+    var terminalAPI: (any TerminalAPI)? { client }
+
+    var isRunning: Bool { task != nil }
+
+    /// Ask `hello` again, with a session: the Mac's "Allow typing into
+    /// shells" is read when it is asked, and said only to a paired phone.
+    func refreshHello() async {
+        guard let client, let asked = try? await client.fetchHelloWithSession(),
+            client === self.client
+        else { return }
+        hello = asked
+    }
 
     /// The model behind one agent's screen, made when it is first opened.
     /// It talks through whichever client is current, so it outlives a
@@ -256,6 +282,8 @@ final class MacConnection: Identifiable {
         }
         self.hello = hello
         guard let hello else { return }
+        // How the shell switch stands is said only to a session.
+        if hello.supports(.terminalInput) { await refreshHello() }
         if hello.supports(.events) {
             for await update in client.events() {
                 switch update {

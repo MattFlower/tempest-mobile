@@ -15,12 +15,20 @@ public struct Hello: Codable, Sendable, Equatable {
     public var version: String
     public var apiVersions: [String]
     public var features: [String]
+    /// Whether the Mac's user has turned on "Allow typing into shells".
+    /// Given only to a caller with a session; nil means off, as it does
+    /// from a daemon that has no such switch.
+    public var shellInput: Bool?
 
-    public init(name: String, version: String, apiVersions: [String], features: [String]) {
+    public init(
+        name: String, version: String, apiVersions: [String], features: [String],
+        shellInput: Bool? = nil
+    ) {
         self.name = name
         self.version = version
         self.apiVersions = apiVersions
         self.features = features
+        self.shellInput = shellInput
     }
 
     /// Whether the daemon lists `feature`. The app shows or hides what it
@@ -53,6 +61,10 @@ public struct Feature: RawRepresentable, Hashable, Sendable {
     public static let input = Feature(rawValue: "input")
     /// Marking an agent's finished turn as looked at (Tempest 0.45).
     public static let seen = Feature(rawValue: "seen")
+    /// `GET /v1/terminals/{id}/stream`: a live terminal.
+    public static let terminalStream = Feature(rawValue: "terminal-stream")
+    /// Typing on that stream.
+    public static let terminalInput = Feature(rawValue: "terminal-input")
 }
 
 /// Which coding agent it is. An unknown kind is drawn as a generic agent.

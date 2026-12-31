@@ -1,4 +1,5 @@
 import SwiftUI
+import TempestKit
 import UIKit
 
 /// An agent's history and screen as monospaced text that can be selected,
@@ -22,12 +23,16 @@ struct ScreenTextView: UIViewRepresentable {
     }
 }
 
-final class ScreenScrollView: UIScrollView {
+final class ScreenScrollView: UIScrollView, UIScrollViewDelegate {
     private let text = UITextView()
     private var shown: (note: String?, above: String, screen: String)?
     private var wraps = true
     private var laidOut: (width: CGFloat, size: CGSize)?
     private var followsEnd = true
+    /// The character the user scrolled to the top, and how far into it. Nil
+    /// at the end, which is followed. Kept while the phone is unfolded and
+    /// all of the text may be in view, for when it is folded again.
+    private var place: (character: Int, below: CGFloat)?
     private var lastHeight: CGFloat = 0
 
     /// Twelve points at the default text size, scaled with Dynamic Type.
@@ -47,13 +52,23 @@ final class ScreenScrollView: UIScrollView {
         text.adjustsFontForContentSizeCategory = false
         text.dataDetectorTypes = []
         text.accessibilityLabel = "Agent screen"
+        // The text starts with old history. This is the part that matters.
+        text.accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: "Read the last lines") { [weak self] _ in
+                guard let self, let screen = self.shown?.screen else { return false }
+                say(spokenLines(screen, last: 12))
+                return true
+            }
+        ]
         addSubview(text)
         alwaysBounceVertical = true
+        delegate = self
         keyboardDismissMode = .interactive
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
             (view: ScreenScrollView, _) in
             view.redraw()
         }
+        backgroundColor = UIColor(TempestPalette.base)
     }
 
     /// Symbols a terminal draws as plain glyphs (⏺, ✔, ▶) would come out as
@@ -94,16 +109,18 @@ final class ScreenScrollView: UIScrollView {
     private func redraw() {
         guard let shown else { return }
         followsEnd = isAtEnd || self.text.attributedText.length == 0
+        if followsEnd { place = nil }
         let font = Self.font
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = wraps ? .byWordWrapping : .byClipping
         let plain: [NSAttributedString.Key: Any] = [
-            .font: font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph,
+            .font: font, .foregroundColor: UIColor(TempestPalette.text), .paragraphStyle: paragraph,
         ]
         let content = NSMutableAttributedString()
         if let note = shown.note {
             var quiet = plain
-            quiet[.foregroundColor] = UIColor.secondaryLabel
+            quiet[.foregroundColor] = UIColor(
+                TempestPalette.subtext, contrasting: TempestPalette.subtext1)
             let wrapped = NSMutableParagraphStyle()
             wrapped.lineBreakMode = .byWordWrapping
             wrapped.paragraphSpacing = font.lineHeight / 2
@@ -147,7 +164,10 @@ final class ScreenScrollView: UIScrollView {
         }
         lastHeight = height
         if laidOut?.width != width {
-            if laidOut != nil { followsEnd = followsEnd || isAtEnd }
+            // Folded, unfolded or turned: keep the line that was at the top
+            // at the top, unless the end was in view.
+            let turned = laidOut != nil
+            if turned { followsEnd = place == nil }
             var size: CGSize
             if wraps {
                 size = text.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
@@ -161,8 +181,50 @@ final class ScreenScrollView: UIScrollView {
             laidOut = (width, size)
             text.frame = CGRect(origin: .zero, size: size)
             contentSize = size
-            if followsEnd { scrollToEnd(of: size) }
+            if followsEnd {
+                scrollToEnd(of: size)
+            } else if turned, let place,
+                let first = text.position(from: text.beginningOfDocument, offset: place.character)
+            {
+                text.layoutIfNeeded()
+                let y = text.caretRect(for: first).minY + place.below
+                let end = size.height - bounds.height + adjustedContentInset.bottom
+                // This way also stops a scroll that is still coasting.
+                setContentOffset(
+                    CGPoint(
+                        x: contentOffset.x,
+                        y: max(-adjustedContentInset.top, min(y - adjustedContentInset.top, end))),
+                    animated: false)
+                self.place = place
+            } else if !turned {
+                // New text under an unmoved view: another character is at
+                // the top now.
+                text.layoutIfNeeded()
+                placeChosen()
+            }
         }
+    }
+
+    /// Noted all along, not when the scroll comes to rest: the phone can be
+    /// folded while it still coasts.
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard isDragging || isDecelerating, bounds.width == laidOut?.width else { return }
+        placeChosen()
+    }
+
+    func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { placeChosen() }
+
+    private func placeChosen() {
+        let top = contentOffset.y + adjustedContentInset.top
+        guard !isAtEnd, let first = text.closestPosition(to: CGPoint(x: 0, y: max(top, 0)))
+        else {
+            place = nil
+            return
+        }
+        place = (
+            text.offset(from: text.beginningOfDocument, to: first),
+            top - text.caretRect(for: first).minY
+        )
     }
 
     private func scrollToEnd(of size: CGSize) {
@@ -171,4 +233,23 @@ final class ScreenScrollView: UIScrollView {
             CGPoint(x: -adjustedContentInset.left, y: max(-adjustedContentInset.top, bottom)),
             animated: false)
     }
+}
+
+/// The last lines of a screen that hold any words, for reading aloud: no
+/// blank lines, and none that only draw a box or a rule.
+func spokenLines(_ screen: String, last count: Int = .max) -> String {
+    let lines = screen.split(whereSeparator: \.isNewline).filter { line in
+        line.contains { $0.isLetter || $0.isNumber }
+    }
+    return lines.suffix(count).map { $0.trimmingCharacters(in: .whitespaces) }
+        .joined(separator: "\n")
+}
+
+/// Have VoiceOver say something that happened, once it has finished what it
+/// is saying.
+@MainActor
+func say(_ words: String) {
+    var words = AttributedString(words)
+    words.accessibilitySpeechAnnouncementPriority = .default
+    AccessibilityNotification.Announcement(words).post()
 }

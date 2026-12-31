@@ -1,30 +1,6 @@
 import SwiftUI
 import TempestKit
 
-/// Where a row of the list leads.
-struct ItemRoute: Hashable {
-    var mac: String
-    var item: String
-    /// Whether the row was an agent's. Kept here, since the item may be
-    /// gone from the list by the time the route is drawn.
-    var isAgent: Bool
-    /// The live terminal, asked for from an agent's screen.
-    var live = false
-
-    init(mac: String, item: ListItem) {
-        self.mac = mac
-        self.item = item.id
-        isAgent = item.isAgent
-    }
-
-    init(mac: String, liveAgent: String) {
-        self.mac = mac
-        item = liveAgent
-        isAgent = true
-        live = true
-    }
-}
-
 /// One Mac: its agents and terminals, live, or why they are not shown.
 struct MacView: View {
     let connection: MacConnection
@@ -43,11 +19,11 @@ struct MacView: View {
 
 /// Not connected, connecting, or refused: never the list, since what the
 /// phone last heard may no longer be true.
-private struct NotConnectedView: View {
+struct NotConnectedView: View {
     let connection: MacConnection
 
     var body: some View {
-        ContentUnavailableView {
+        EmptyState {
             switch connection.link {
             case .idle, .connecting, .connected:
                 Label {
@@ -60,7 +36,7 @@ private struct NotConnectedView: View {
             case .refused:
                 Label("Can't connect", systemImage: "exclamationmark.triangle")
             }
-        } description: {
+        } message: {
             VStack(spacing: 8) {
                 if case .offline(let why) = connection.link {
                     Text(why)
@@ -89,7 +65,7 @@ struct LastSeenText: View {
             }
         }
         .font(.footnote)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Palette.subtext)
     }
 }
 
@@ -98,6 +74,7 @@ struct LastSeenText: View {
 struct AgentListView: View {
     let list: AgentListModel
     let macID: String
+    @Environment(Navigator.self) private var navigator
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -118,23 +95,21 @@ struct AgentListView: View {
     }
 
     private var content: some View {
-        List {
+        List(selection: Binding(get: { navigator.opened }, set: { navigator.choose($0) })) {
             if !list.needsYou.isEmpty {
                 Section {
                     ForEach(list.needsYou) { item in
-                        NavigationLink(value: ItemRoute(mac: macID, item: item)) {
-                            ItemRow(item: item, showsWorktree: true)
-                        }
+                        ItemLink(item: item, macID: macID, showsWorktree: true)
                     }
                 } header: {
-                    Label("Needs you", systemImage: "bell.badge")
+                    SectionTitle(name: "Needs you", symbol: "bell.badge")
                 }
             }
             ForEach(list.repos) { repo in
                 Section {
                     RepoRows(repo: repo, macID: macID)
                 } header: {
-                    Label(repo.name, systemImage: "folder")
+                    SectionTitle(name: repo.name, symbol: "folder")
                 }
                 .id(repo.name)
             }
@@ -144,31 +119,69 @@ struct AgentListView: View {
                         WorktreeRows(row: row, macID: macID)
                     }
                     ForEach(host.repos) { repo in
-                        Label(repo.name, systemImage: "folder")
+                        SectionTitle(name: repo.name, symbol: "folder")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .listRowBackground(Palette.card)
                         RepoRows(repo: repo, macID: macID)
                     }
                 } header: {
-                    Label(host.name, systemImage: "globe")
+                    SectionTitle(name: host.name, symbol: "globe")
                 }
                 .id(host.name)
             }
             if !list.elsewhere.isEmpty {
-                Section("Other folders") {
+                Section {
                     ForEach(list.elsewhere) { row in
                         WorktreeRows(row: row, macID: macID)
                     }
+                } header: {
+                    SectionTitle(name: "Other folders", symbol: "folder")
                 }
             }
         }
+        .listStyle(.insetGrouped)
+        .onGround()
         .overlay {
             if list.isEmpty {
-                ContentUnavailableView(
+                EmptyState(
                     "Nothing running", systemImage: "rectangle.stack",
-                    description: Text("Repositories you add in Tempest on this Mac show here."))
+                    message: "Repositories you add in Tempest on this Mac show here.")
             }
         }
+    }
+}
+
+/// What heads a part of the list. The symbol is for the eye only.
+private struct SectionTitle: View {
+    let name: String
+    let symbol: String
+
+    var body: some View {
+        Label {
+            Text(name)
+        } icon: {
+            Image(systemName: symbol).accessibilityHidden(true)
+        }
+        .foregroundStyle(Palette.subtext)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A row that opens its agent or terminal, lit while that is what is open
+/// beside the list.
+private struct ItemLink: View {
+    let item: ListItem
+    let macID: String
+    let showsWorktree: Bool
+    @Environment(Navigator.self) private var navigator
+
+    var body: some View {
+        let route = ItemRoute(mac: macID, item: item)
+        NavigationLink(value: route) {
+            ItemRow(item: item, showsWorktree: showsWorktree)
+        }
+        .listRowBackground(navigator.opened == route ? Palette.key : Palette.card)
+        .accessibilityAddTraits(navigator.opened == route ? .isSelected : [])
     }
 }
 
@@ -188,7 +201,8 @@ private struct RepoRows: View {
                 }
             }
             .font(.subheadline)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Palette.subtext)
+            .listRowBackground(Palette.card)
         }
     }
 }
@@ -201,23 +215,32 @@ private struct WorktreeRows: View {
     var body: some View {
         HStack(spacing: 10) {
             StatusDotView(dot: row.dot)
-            Text(row.name).font(.headline)
+            Text(row.name).font(.headline).foregroundStyle(Palette.text)
             if let machine = row.machine {
                 Text("\(Image(systemName: "globe")) \(machine)")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.subtext)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .overlay(Capsule().strokeBorder(.quaternary))
+                    .overlay(Capsule().strokeBorder(Palette.key))
             }
         }
-        .accessibilityElement(children: .combine)
+        .listRowBackground(Palette.card)
+        .accessibilityElement()
+        .accessibilityLabel(spoken)
         .accessibilityAddTraits(.isHeader)
         ForEach(row.items) { item in
-            NavigationLink(value: ItemRoute(mac: macID, item: item)) {
-                ItemRow(item: item, showsWorktree: false)
-            }
+            ItemLink(item: item, macID: macID, showsWorktree: false)
         }
+    }
+}
+
+extension WorktreeRows {
+    fileprivate var spoken: String {
+        var parts = [row.name]
+        if let machine = row.machine { parts.append("on \(machine)") }
+        if let dot = row.dot, dot != .empty { parts.append(dot.accessibilityLabel) }
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -230,36 +253,41 @@ struct ItemRow: View {
     @ScaledMetric(relativeTo: .body) private var indent: CGFloat = 20
 
     var body: some View {
+        // Again every minute, so that VoiceOver says how long it is now.
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            row
+                .accessibilityElement()
+                .accessibilityLabel(item.spoken(inWorktree: showsWorktree, now: context.date))
+        }
+    }
+
+    private var row: some View {
         let layout =
             typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
             StatusDotView(dot: item.dot)
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
             layout {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.label)
-                        .foregroundStyle(item.background == nil ? .primary : .secondary)
+                        .foregroundStyle(item.background == nil ? Palette.text : Palette.subtext)
                     subtitle
                 }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
-                let status =
-                    typeSize.isAccessibilitySize
-                    ? AnyLayout(HStackLayout(spacing: 6))
-                    : AnyLayout(VStackLayout(alignment: .trailing, spacing: 2))
-                status {
+                VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
                     Text(item.statusText)
                     if let since = item.statusSince, item.status != .idle {
                         ElapsedText(since: since)
                     }
                 }
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.subtext)
             }
         }
-        .padding(.leading, showsWorktree ? 0 : indent)
-        .accessibilityElement(children: .combine)
+        .padding(.leading, showsWorktree || typeSize.isAccessibilitySize ? 0 : indent)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// "✦ Claude · dark-mode · ▭ No tab open · permission", as one text
@@ -283,7 +311,7 @@ struct ItemRow: View {
         return
             joined
             .font(.footnote)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Palette.subtext)
             .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
     }
 }
@@ -319,7 +347,12 @@ struct ItemView: View {
     let route: ItemRoute
 
     var body: some View {
-        if let connection, route.isAgent, !route.live, connection.access.read {
+        if let connection, connection.hello == nil {
+            // Opened from outside the list before the Mac has answered.
+            NotConnectedView(connection: connection)
+                .background(Palette.base.ignoresSafeArea())
+                .navigationBarTitleDisplayMode(.inline)
+        } else if let connection, route.isAgent, !route.live, connection.access.read {
             AgentView(connection: connection, agentID: route.item)
         } else if let connection, connection.terminalAccess.stream {
             LiveTerminalView(
@@ -360,13 +393,18 @@ struct ItemPlaceholderView: View {
                                 ? "This Mac's Tempest doesn't show agents' screens to the phone. Update Tempest on the Mac to read and answer them here."
                                 : "This Mac's Tempest doesn't show terminals to the phone. Update Tempest on the Mac to watch them here."
                         )
+                        .foregroundStyle(Palette.subtext)
                     }
+                    .listRowBackground(Palette.card)
                 }
+                .onGround()
                 .navigationTitle(item.label)
             } else {
-                ContentUnavailableView(
+                EmptyState(
                     "Not available", systemImage: "questionmark.square.dashed",
-                    description: Text("It has ended, or this Mac is not connected."))
+                    message: "It has ended, or this Mac is not connected."
+                )
+                .background(Palette.base.ignoresSafeArea())
             }
         }
         .navigationBarTitleDisplayMode(.inline)

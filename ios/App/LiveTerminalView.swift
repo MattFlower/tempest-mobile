@@ -7,13 +7,17 @@ struct LiveTerminalView: View {
     let connection: MacConnection
     let terminalID: String
     let isAgent: Bool
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isInFront) private var isInFront
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(Navigator.self) private var navigator
     @AppStorage("TerminalFitsWidth") private var fitsWidth = true
     @State private var model: TerminalStreamModel
     @State private var controller = TerminalController()
     /// What the list last said of it, kept while the list is away.
     @State private var lastItem: ListItem?
     @State private var flash: String?
+    @State private var isShown = false
+    @State private var asking: Task<Void, Never>?
     @State private var measured: String?
     @State private var measuring = false
     @State private var debugStarted = false
@@ -38,18 +42,21 @@ struct LiveTerminalView: View {
                 StateBanner(text: banner.text, symbol: banner.symbol) {
                     if case .ended = model.phase {
                         Button("Open again") { model.reopen() }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .font(.footnote)
+                            .buttonStyle(KeyButtonStyle())
                     }
                 }
             }
             terminal
         }
+        .foregroundStyle(Palette.text)
+        // Under the keyboard too: it is dark here, and its corners are round.
+        .background { Palette.terminal.ignoresSafeArea() }
         .safeAreaInset(edge: .bottom, spacing: 0) { TypingBar(model: model) }
         .navigationTitle(item?.label ?? "Terminal")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if model.typing.takesKeys {
+            if model.typing.takesKeys, !HardwareKeyboard.shared.isAttached {
                 Button("Keyboard", systemImage: "keyboard") { controller.showKeyboard() }
             }
             Menu("More", systemImage: "ellipsis.circle") {
@@ -91,13 +98,21 @@ struct LiveTerminalView: View {
         } message: {
             Text(measured ?? "")
         }
-        .onAppear { model.setVisible(true) }
-        .onDisappear {
-            controller.hideKeyboard()
-            model.setVisible(false)
+        .onScreen { shown in
+            if !shown { controller.hideKeyboard() }
+            model.setVisible(shown)
+            isShown = shown
         }
-        .onChange(of: scenePhase, initial: true) { _, phase in
-            model.setForeground(phase == .active)
+        .onChange(of: isInFront, initial: true) { _, inFront in
+            model.setForeground(inFront)
+        }
+        // The bar went away with its lit Ctrl: don't hold it unseen.
+        .onChange(of: HardwareKeyboard.shared.isAttached) { _, attached in
+            if attached, model.ctrl { model.toggleCtrl() }
+        }
+        .onChange(of: banner?.text) { _, text in if let text { say(text) } }
+        .onChange(of: model.notice) { _, notice in
+            if let notice { say("\(notice.title). \(notice.detail)") }
         }
         .onChange(of: connection.terminalAccess, initial: true) { _, access in
             model.access = access
@@ -107,10 +122,14 @@ struct LiveTerminalView: View {
         }
         // The switch was changed on the Mac since `hello` was asked: ask
         // again, until the two agree.
-        .task(id: model.helloIsStale) {
-            while model.helloIsStale && !Task.isCancelled {
-                await connection.refreshHello()
-                try? await Task.sleep(for: .seconds(2))
+        .onChange(of: isShown && model.helloIsStale, initial: true) { _, ask in
+            asking?.cancel()
+            guard ask else { return }
+            asking = Task {
+                while model.visible, model.helloIsStale, !Task.isCancelled {
+                    await connection.refreshHello()
+                    try? await Task.sleep(for: .seconds(2))
+                }
             }
         }
         .onChange(of: model.flash) { _, new in show(new) }
@@ -119,25 +138,25 @@ struct LiveTerminalView: View {
 
     private var terminal: some View {
         ZStack {
-            TerminalEmulatorView(model: model, controller: controller, fitsWidth: fitsWidth)
-                .opacity(model.hasScreen ? (model.phase == .live ? 1 : 0.5) : 0)
-                .accessibilityLabel("Terminal")
+            TerminalEmulatorView(
+                model: model, controller: controller, fitsWidth: fitsWidth,
+                hasKeyboard: HardwareKeyboard.shared.isAttached,
+                isInFront: isInFront && navigator.sheet == nil
+            )
+            .opacity(model.hasScreen ? (model.phase == .live ? 1 : 0.5) : 0)
+            .accessibilityHidden(!model.hasScreen)
             if !model.hasScreen {
                 switch model.phase {
                 case .connecting, .live:
                     ProgressView("Opening the terminal…")
+                        .foregroundStyle(Palette.subtext)
                 case .interrupted(let why):
-                    ContentUnavailableView {
-                        Label("Not shown yet", systemImage: "wifi.slash")
-                    } description: {
-                        Text("\(why) Trying again…")
-                    }
+                    EmptyState(
+                        "Not shown yet", systemImage: "wifi.slash",
+                        message: "\(why) Trying again…")
                 case .ended(let end):
-                    ContentUnavailableView {
-                        Label(Self.title(end), systemImage: "terminal")
-                    } description: {
-                        Text(Self.detail(end))
-                    }
+                    EmptyState(
+                        Self.title(end), systemImage: "terminal", message: Self.detail(end))
                 }
             }
             if let flash {
@@ -152,6 +171,8 @@ struct LiveTerminalView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Dark in both themes, and what is written on it with it.
+        .environment(\.colorScheme, .dark)
     }
 
     /// What to say above a terminal that is shown but not live.
@@ -195,10 +216,12 @@ struct LiveTerminalView: View {
 
     private func show(_ new: TerminalStreamModel.Flash?) {
         guard let new else { return }
-        withAnimation { flash = new.text }
+        let fade: Animation? = reduceMotion ? nil : .default
+        withAnimation(fade) { flash = new.text }
+        say(new.text)
         Task {
             try? await Task.sleep(for: .seconds(3))
-            if model.flash == new { withAnimation { flash = nil } }
+            if model.flash == new { withAnimation(fade) { flash = nil } }
         }
     }
 
@@ -252,37 +275,70 @@ private struct TerminalHeader: View {
     let item: ListItem?
     let size: TerminalSize?
     let phase: TerminalStreamModel.Phase
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        let large = typeSize.isAccessibilitySize
+        let layout =
+            large
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        layout {
             if let item {
-                StatusDotView(dot: item.dot)
-                Text(
-                    "\(Image(systemName: item.isAgent ? "sparkles" : "terminal")) \(item.kindText) · \(item.worktreeText)"
-                )
-                .lineLimit(1)
-                .truncationMode(.middle)
-                if let host = item.host {
-                    Text("\(Image(systemName: "globe")) \(host)").lineLimit(1)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if item.dot != nil { StatusDotView(dot: item.dot) }
+                    where_(item)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
             }
-            Spacer(minLength: 8)
-            if let size {
-                Text("\(size.columns)×\(size.rows)")
-                    .monospacedDigit()
-                    .accessibilityLabel("\(size.columns) columns, \(size.rows) rows")
+            if !large { Spacer(minLength: 8) }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if let size {
+                    Text("\(size.columns)×\(size.rows)").monospacedDigit()
+                }
+                if phase == .live {
+                    // The word says it; the dot is only to be found quickly.
+                    Text("\(Text("●").foregroundStyle(Palette.green)) Live")
+                        .foregroundStyle(Palette.text)
+                        .fontWeight(.medium)
+                }
             }
-            if phase == .live {
-                Text("Live").foregroundStyle(.green).fontWeight(.medium)
-            }
+            .lineLimit(1)
         }
         .font(.subheadline)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Palette.subtext)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
+        .modifier(BarBackground(edge: .bottom))
+        .inBar(upTo: .accessibility1)
+        .accessibilityElement()
+        .accessibilityLabel(spoken)
+        .accessibilityShowsLargeContentViewer {
+            Text(spoken)
+        }
+    }
+
+    private func where_(_ item: ListItem) -> Text {
+        var text = Text(
+            "\(Image(systemName: item.isAgent ? "sparkles" : "terminal")) \(item.kindText) · \(item.worktreeText)"
+        )
+        if let host = item.host {
+            text = Text("\(text) · \(Image(systemName: "globe")) \(host)")
+        }
+        return text
+    }
+
+    private var spoken: String {
+        var parts: [String] = []
+        if let item {
+            let place = item.host.map { " on \($0)" } ?? ""
+            parts += [item.statusText, item.kindText, "in \(item.worktreeText)\(place)"]
+        }
+        if let size { parts.append("\(size.columns) columns, \(size.rows) rows") }
+        if phase == .live { parts.append("live") }
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -300,7 +356,8 @@ private struct StateBanner<Action: View>: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.yellow.opacity(0.25))
+        .background(Palette.noticeFill)
+        .background(Palette.bar)
     }
 }
 
@@ -315,20 +372,11 @@ private struct TypingBar: View {
             VStack(alignment: .leading, spacing: 8) {
                 if let notice = model.notice {
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Label(notice.title, systemImage: "exclamationmark.triangle.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .symbolRenderingMode(.multicolor)
-                            Spacer()
-                            Button("Dismiss", systemImage: "xmark") { model.dismissNotice() }
-                                .labelStyle(.iconOnly)
-                                .foregroundStyle(.secondary)
-                        }
+                        NoticeTitle(title: notice.title) { model.dismissNotice() }
                         Text(notice.detail).font(.footnote)
                     }
                     .padding(10)
-                    .background(.yellow.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.yellow.opacity(0.5)))
+                    .noticeBox()
                 }
                 if let words {
                     Label {
@@ -337,14 +385,13 @@ private struct TypingBar: View {
                         Image(systemName: model.typing.takesKeys ? "keyboard" : "eye")
                     }
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.subtext)
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.bar)
-            .overlay(alignment: .top) { Divider() }
+            .modifier(BarBackground(edge: .top))
         }
     }
 

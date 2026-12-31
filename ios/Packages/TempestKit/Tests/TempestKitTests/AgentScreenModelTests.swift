@@ -561,6 +561,27 @@ struct AgentScreenModelTests {
         #expect(model.notice == nil)
     }
 
+    /// What the phone taps the hand for: a message that arrived, and
+    /// stopping the agent. Not a key, nor what was refused.
+    @Test func onlySendingAndStoppingAreFelt() async {
+        let mac = ScriptedAgent()
+        let model = model(mac)
+        await model.refresh()
+        await model.press(.enter)
+        #expect(model.felt == nil)
+        model.draft = "hello"
+        await model.send()
+        #expect(model.felt == .init(what: .sent, count: 1))
+        await model.interrupt()
+        #expect(model.felt == .init(what: .interrupted, count: 2))
+        await model.press(.ctrlC)
+        #expect(model.felt == .init(what: .interrupted, count: 3), "two alike are two")
+        mac.state.withLock { $0.answers = [.failure(refused("agent_busy"))] }
+        model.draft = "again"
+        await model.send()
+        #expect(model.felt?.count == 3)
+    }
+
     @Test func aMessageTooLongForTheDaemonIsNotSent() async {
         let mac = ScriptedAgent()
         let model = model(mac)
@@ -610,6 +631,21 @@ struct AgentScreenModelTests {
     }
 
     // MARK: Seen
+
+    /// Closed and opened again, an agent has two views for a moment, and
+    /// the old one may be the last to say anything.
+    @Test func anOldViewLeavingDoesNotStopTheNewOne() async {
+        let mac = ScriptedAgent()
+        let model = model(mac)
+        model.setVisible(true, to: "old")
+        model.setVisible(true, to: "new")
+        model.setVisible(false, to: "old")
+        #expect(model.isInFront)
+        await eventually("read") { model.reading == .live }
+
+        model.setVisible(false, to: "new")
+        #expect(!model.isInFront)
+    }
 
     @Test func aFinishedTurnIsMarkedSeenOnlyWhileInFront() async {
         let mac = ScriptedAgent()

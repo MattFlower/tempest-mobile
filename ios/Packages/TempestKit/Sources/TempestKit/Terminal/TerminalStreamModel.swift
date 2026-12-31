@@ -183,7 +183,7 @@ public final class TerminalStreamModel {
     @ObservationIgnored private let api: @MainActor () -> (any TerminalAPI)?
     @ObservationIgnored private var link: (any TerminalLink)?
     @ObservationIgnored private var following: Task<Void, Never>?
-    @ObservationIgnored private var visible = false
+    @ObservationIgnored public private(set) var visible = false
     @ObservationIgnored private var foreground = true
     /// Whether this connection has sent its `screen`. Output before it
     /// belongs to no screen and is not drawn.

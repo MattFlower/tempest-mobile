@@ -63,6 +63,20 @@ public final class AgentScreenModel {
         case failed(String)
     }
 
+    /// Something the user did that reached the agent, for the phone to
+    /// confirm with a tap to the hand. Only what is worth feeling: a
+    /// message, and stopping the agent. Not the keys, and not a refusal,
+    /// which is said in words.
+    public struct Felt: Sendable, Equatable {
+        public enum What: Sendable, Equatable {
+            case sent
+            case interrupted
+        }
+        public var what: What
+        /// Goes up each time, so that two alike are two.
+        public var count: Int
+    }
+
     /// What is being done just now.
     public enum Busy: Sendable, Equatable {
         case sending
@@ -121,12 +135,13 @@ public final class AgentScreenModel {
     public private(set) var notice: InputNotice?
     /// An input that got no answer and can be asked after again.
     public private(set) var unanswered: Pending?
+    public private(set) var felt: Felt?
     /// The last turn this phone marked as seen.
     public private(set) var seenTurn: UInt64?
 
     @ObservationIgnored private let api: @MainActor () -> (any AgentAPI)?
     @ObservationIgnored private let timing: Timing
-    @ObservationIgnored private var visible = false
+    @ObservationIgnored private var viewers: Set<AnyHashable> = []
     @ObservationIgnored private var foreground = true
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var sleeper: Task<Void, Never>?
@@ -157,11 +172,12 @@ public final class AgentScreenModel {
     /// Whether the agent's screen is really in front of the user: the view
     /// is showing and the app is in the foreground. Only then is it read,
     /// and only then can a turn be marked seen.
-    public var isInFront: Bool { visible && foreground }
+    public var isInFront: Bool { !viewers.isEmpty && foreground }
 
-    /// The view came on screen, or left it.
-    public func setVisible(_ visible: Bool) {
-        self.visible = visible
+    /// A view of it came on screen, or left it. `viewer` tells them apart:
+    /// opened again, the old view may leave after the new one has come.
+    public func setVisible(_ visible: Bool, to viewer: AnyHashable = 0) {
+        if visible { viewers.insert(viewer) } else { viewers.remove(viewer) }
         frontChanged()
     }
 
@@ -585,15 +601,23 @@ public final class AgentScreenModel {
         case .send(let text):
             // Only if it is still what is in the box.
             if message == text { draft = "" }
+            feel(.sent)
         case .interrupt:
+            feel(.interrupted)
             if reply.stopped == false {
                 notice = InputNotice(
                     title: "Still working",
                     detail: "Esc was pressed, but the agent still says it is working.")
             }
+        case .key(.ctrlC, _):
+            feel(.interrupted)
         case .key:
             break
         }
+    }
+
+    private func feel(_ what: Felt.What) {
+        felt = Felt(what: what, count: (felt?.count ?? 0) + 1)
     }
 }
 

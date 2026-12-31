@@ -6,12 +6,13 @@ import TempestKit
 struct AgentView: View {
     let connection: MacConnection
     let agentID: String
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isInFront) private var isInFront
     @AppStorage("WrapAgentScreen") private var wraps = true
     /// What the list last said of it, kept while the list is away
     /// (reconnecting), for the title and the header.
     @State private var lastItem: ListItem?
     @State private var debugSent = false
+    @State private var viewer = UUID()
 
     var body: some View {
         let model = connection.screen(for: agentID)
@@ -24,16 +25,28 @@ struct AgentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(.yellow.opacity(0.25))
+                    .background(Palette.noticeFill)
             }
             content(model)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Its own room and no more: beside it, on a folded iPhone
+                // Duo, are the clock and the buttons.
+                .background(Palette.base, ignoresSafeAreaEdges: [])
+                // Dark in both themes, as Tempest's terminals are: an agent
+                // chooses its colours for that.
+                .environment(\.colorScheme, .dark)
         }
+        .foregroundStyle(Palette.text)
+        // Under the keyboard's round corners too.
+        .background { Palette.bar.ignoresSafeArea() }
         .safeAreaInset(edge: .bottom, spacing: 0) { AnswerBar(model: model) }
         .navigationTitle(item?.label ?? "Agent")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if connection.terminalAccess.stream {
-                NavigationLink(value: ItemRoute(mac: connection.id, liveAgent: agentID)) {
+                NavigationLink(
+                    value: ItemRoute(mac: connection.id, item: agentID, isAgent: true, live: true)
+                ) {
                     Label("Live terminal", systemImage: "terminal")
                 }
             }
@@ -49,12 +62,29 @@ struct AgentView: View {
                 .disabled(model.screenText.isEmpty)
             }
         }
-        .onAppear { model.setVisible(true) }
-        .onDisappear { model.setVisible(false) }
-        .onChange(of: scenePhase, initial: true) { _, phase in
-            // Only an active scene is in front of the user: not the app
-            // switcher, and not under Notification Centre.
-            model.setForeground(phase == .active)
+        .onScreen { model.setVisible($0, to: viewer) }
+        .onChange(of: isInFront, initial: true) { _, inFront in
+            // Not the app switcher, not under Notification Centre, and not
+            // behind the app's lock.
+            model.setForeground(inFront)
+        }
+        // Two taps to the hand, and no more: the message went, and the
+        // agent was stopped. They differ, so that they are told apart.
+        .sensoryFeedback(trigger: model.felt) { _, felt in
+            switch felt?.what {
+            case .sent: .impact(weight: .light)
+            case .interrupted: .impact(weight: .heavy)
+            case nil: nil
+            }
+        }
+        // What a sighted user sees change at the edge of the screen.
+        .onChange(of: model.status) { old, status in
+            guard old != nil, let status, var item else { return }
+            item.status = status
+            say(item.statusText)
+        }
+        .onChange(of: model.notice) { _, notice in
+            if let notice { say("\(notice.title). \(notice.detail)") }
         }
         .onChange(of: connection.list.item(id: agentID), initial: true) { _, item in
             if let item { lastItem = item }
@@ -66,18 +96,16 @@ struct AgentView: View {
         switch model.reading {
         case .loading:
             ProgressView("Reading the screen…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .foregroundStyle(Palette.subtext)
         case .gone(let why) where model.shown == nil:
-            ContentUnavailableView(
-                "Can't be read", systemImage: "questionmark.square.dashed",
-                description: Text(why))
+            EmptyState(
+                "Can't be read", systemImage: "questionmark.square.dashed", message: why)
         case .stale(_, let why) where model.shown == nil:
-            ContentUnavailableView(
-                "Not read yet", systemImage: "wifi.slash", description: Text(why))
+            EmptyState("Not read yet", systemImage: "wifi.slash", message: why)
         case .live, .stale, .gone:
             ScreenTextView(
                 note: historyNote(model), above: model.above, screen: model.screenText,
-                wraps: wraps
+                columns: Int(model.shown?.columns ?? 80), wraps: wraps
             )
             .opacity(model.reading == .live ? 1 : 0.55)
         }
@@ -151,7 +179,7 @@ private struct AgentHeader: View {
             if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
             if let item {
                 where_(item)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.subtext)
                     .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                     .truncationMode(.middle)
             }
@@ -160,9 +188,13 @@ private struct AgentHeader: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
-        .accessibilityElement(children: .combine)
+        .modifier(BarBackground(edge: .bottom))
+        .inBar()
+        .accessibilityElement()
+        .accessibilityLabel(spoken)
+        .accessibilityShowsLargeContentViewer {
+            Text(spoken)
+        }
     }
 
     /// The screen's status when it has been read, else the list's.
@@ -186,6 +218,12 @@ private struct AgentHeader: View {
         return text
     }
 
+    private var spoken: String {
+        guard let item else { return statusText }
+        let place = item.host.map { " on \($0)" } ?? ""
+        return "\(statusText), \(item.kindText), in \(item.worktreeText)\(place)"
+    }
+
     private func where_(_ item: ListItem) -> Text {
         var text = Text("\(Image(systemName: "sparkles")) \(item.kindText) · \(item.worktreeText)")
         if let host = item.host {
@@ -199,11 +237,12 @@ private struct AgentHeader: View {
 /// reply box. What the daemon would refuse is not offered.
 private struct AnswerBar: View {
     @Bindable var model: AgentScreenModel
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let notice = model.notice {
-                NoticeView(model: model, notice: notice)
+                NoticeView(model: model, notice: notice).inBar(upTo: .accessibility3)
             }
             if !model.access.input {
                 quiet(
@@ -212,13 +251,16 @@ private struct AnswerBar: View {
             } else if model.shown != nil {
                 switch model.keyboard {
                 case .all:
-                    KeysRow(model: model, keys: KeysRow.all)
+                    KeysRow(model: model, keys: KeysRow.all).inBar()
+                        // The finger's room around the caps parts them from
+                        // the message, until they are as large as it.
+                        .padding(.vertical, typeSize.isAccessibilitySize ? 0 : -5)
                     ReplyBox(model: model)
                 case .leavingShellMode:
                     quiet(
                         "The phone doesn't type into shells, and what's in this terminal is one or can't be told from one. If it is the agent's own shell mode (!), Esc or ⌫ leaves it."
                     )
-                    KeysRow(model: model, keys: [.esc, .backspace])
+                    KeysRow(model: model, keys: [.esc, .backspace]).inBar()
                 case .none:
                     quiet(
                         model.refusal == .agentNotRunning
@@ -230,12 +272,11 @@ private struct AnswerBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        .modifier(BarBackground(edge: .top))
     }
 
     private func quiet(_ text: String) -> some View {
-        Text(text).font(.footnote).foregroundStyle(.secondary)
+        Text(text).font(.footnote).foregroundStyle(Palette.subtext)
     }
 }
 
@@ -252,35 +293,24 @@ private struct NoticeView: View {
             ScrollView { words }
                 .frame(maxHeight: 190)
                 .scrollBounceBehavior(.basedOnSize)
-                .background(.yellow.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.yellow.opacity(0.5)))
+                .noticeBox()
         } else {
-            words
-                .background(.yellow.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.yellow.opacity(0.5)))
+            words.noticeBox()
         }
     }
 
     private var words: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Label(notice.title, systemImage: "exclamationmark.triangle.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .symbolRenderingMode(.multicolor)
-                Spacer()
-                Button("Dismiss", systemImage: "xmark") { model.dismissNotice() }
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(.secondary)
-            }
+            NoticeTitle(title: notice.title) { model.dismissNotice() }
             Text(notice.detail).font(.footnote)
             switch notice.action {
             case .retry:
                 Button("Try again") { Task { await model.retry() } }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(KeyButtonStyle())
                     .disabled(model.busy != nil)
             case .sendAsOneLine:
                 Button("Send as one line") { Task { await model.sendAsOneLine() } }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(KeyButtonStyle())
                     .disabled(model.busy != nil)
             case nil:
                 EmptyView()
@@ -289,6 +319,28 @@ private struct NoticeView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// The first line of a notice, with the way to put it away.
+struct NoticeTitle: View {
+    let title: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Label(title, systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline.weight(.semibold))
+                .symbolRenderingMode(.multicolor)
+            Spacer()
+            Button("Dismiss", systemImage: "xmark", action: dismiss)
+                .labelStyle(.iconOnly)
+                .foregroundStyle(Palette.subtext)
+                // A finger's room, taken from the box's own margins.
+                .frame(width: touchTarget, height: touchTarget)
+                .contentShape(Rectangle())
+                .padding(-10)
+        }
     }
 }
 
@@ -306,44 +358,42 @@ private struct KeysRow: View {
         + (4...9).map(Key.digit) + [.digit(0), .pageUp, .pageDown]
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+                HStack(spacing: 0) {
                     ForEach(keys, id: \.self) { key in
                         Button {
                             Task { await model.press(key) }
                         } label: {
-                            Text(Self.cap(key))
-                                .font(.system(.callout, design: .monospaced).weight(.medium))
-                                .frame(minWidth: 30, minHeight: 28)
+                            Self.cap(key)
                                 .opacity(model.busy == .pressing(key) ? 0.3 : 1)
                                 .overlay {
                                     if model.busy == .pressing(key) { ProgressView() }
                                 }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(KeyButtonStyle())
                         .disabled(!model.canPress(key))
                         .accessibilityLabel(key.name)
+                        .accessibilityShowsLargeContentViewer {
+                            Text(key.name)
+                        }
                     }
                 }
-                .padding(.vertical, 1)
             }
             // Interrupt and Ctrl-C can end work, so they are behind one
             // button, away from the keys, and asked about.
             Button(role: .destructive) {
                 stopping = true
             } label: {
-                Label("Stop", systemImage: "stop.circle")
+                Label("Stop", systemImage: "stop.fill")
                     .labelStyle(.iconOnly)
-                    .font(.title3)
-                    .frame(minHeight: 28)
                     .overlay {
                         if model.busy == .interrupting || model.busy == .pressing(.ctrlC) {
                             ProgressView()
                         }
                     }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(KeyButtonStyle(color: Palette.red))
             .disabled(!model.canInterrupt)
             .confirmationDialog(
                 "Stop the agent?", isPresented: $stopping, titleVisibility: .visible
@@ -361,21 +411,23 @@ private struct KeysRow: View {
         }
     }
 
-    static func cap(_ key: Key) -> String {
-        switch key {
-        case .enter: "⏎ Enter"
-        case .esc: "Esc"
-        case .up: "↑"
-        case .down: "↓"
-        case .left: "←"
-        case .right: "→"
-        case .tab: "Tab"
-        case .shiftTab: "⇧Tab"
-        case .space: "Space"
-        case .backspace: "⌫"
-        case .pageUp: "PgUp"
-        case .pageDown: "PgDn"
-        default: key.rawValue
+    /// In the same symbols and words as the keys of a keyboard.
+    private static func cap(_ key: Key) -> Text {
+        func symbol(_ name: String) -> Text { Text(Image(systemName: name)) }
+        return switch key {
+        case .enter: symbol("return")
+        case .esc: Text("esc")
+        case .up: symbol("arrow.up")
+        case .down: symbol("arrow.down")
+        case .left: symbol("arrow.left")
+        case .right: symbol("arrow.right")
+        case .tab: Text("tab")
+        case .shiftTab: Text("\(symbol("shift"))\u{2009}tab")
+        case .space: Text("space")
+        case .backspace: symbol("delete.left")
+        case .pageUp: Text("pg up")
+        case .pageDown: Text("pg dn")
+        default: Text(key.rawValue)
         }
     }
 }
@@ -384,6 +436,10 @@ private struct KeysRow: View {
 private struct ReplyBox: View {
     @Bindable var model: AgentScreenModel
     @State private var slow = false
+    @State private var slowTimer: Task<Void, Never>?
+    @FocusState private var isWriting: Bool
+    /// It was being written in when the phone was folded.
+    @State private var wasWriting = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -393,34 +449,62 @@ private struct ReplyBox: View {
                     text: $model.draft, axis: .vertical
                 )
                 .lineLimit(1...5)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(.background, in: RoundedRectangle(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.quaternary))
+                .focused($isWriting)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(minHeight: touchTarget)
+                .background(Palette.base, in: RoundedRectangle(cornerRadius: 20))
+                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Palette.key))
                 .disabled(model.busy == .sending)
                 Button {
                     Task { await model.send() }
                 } label: {
-                    if model.busy == .sending {
-                        ProgressView().frame(width: 30, height: 30)
-                    } else {
-                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 30))
+                    Group {
+                        if model.busy == .sending {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "arrow.up.circle.fill").font(.system(size: 34))
+                        }
                     }
+                    .frame(width: touchTarget, height: touchTarget)
+                    .contentShape(Rectangle())
                 }
                 .disabled(!model.canSend)
+                .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel("Send")
             }
             if slow {
                 Text("Waiting: if someone is typing on the Mac, it goes after them.")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.subtext)
             }
         }
-        .task(id: model.busy == .sending) {
+        // Folding takes the keyboard away with the column it was in.
+        .background {
+            WindowWatcher(
+                leaving: { wasWriting = isWriting },
+                returned: {
+                    if wasWriting { isWriting = true }
+                    wasWriting = false
+                })
+        }
+        #if DEBUG
+            // `-TempestDebugDraft <text>`: half a message, being written.
+            .task {
+                guard let text = launchArgument("TempestDebugDraft"), model.draft.isEmpty
+                else { return }
+                model.draft = text
+                isWriting = true
+            }
+        #endif
+        .onChange(of: model.busy == .sending, initial: true) { _, sending in
+            slowTimer?.cancel()
             slow = false
-            guard model.busy == .sending else { return }
-            try? await Task.sleep(for: .seconds(2))
-            if !Task.isCancelled { slow = true }
+            guard sending else { return }
+            slowTimer = Task {
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { slow = true }
+            }
         }
     }
 }

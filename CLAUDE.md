@@ -12,6 +12,10 @@ down any decision it made.
 - `ios/project.yml`: the XcodeGen spec. The `.xcodeproj` is generated from it
   and not committed; change the spec, never the project.
 - `ios/App/`: the SwiftUI app target (screens, navigation, app lifecycle).
+  `Theme.swift` has every colour and the shared pieces of layout (use them,
+  not system colours), `ScreenDrawing.swift` an agent's text, `Lock/` the app lock's window, and
+  `HardwareKeyboard.swift` and `AppCommands.swift` the keyboard and the ⌘
+  shortcuts.
   Bundle id `net.gotempest.Mobile`, "Tempest" on the home screen, iOS 26,
   team `24P9P34MKT`. Extensions use ids under the app's
   (`net.gotempest.Mobile.NotificationService`).
@@ -28,9 +32,13 @@ down any decision it made.
     `Keys/` (the phone's keys and the Keychain), `Client/`
     (`CompanionClient`, pinning, pairing, Bonjour), `List/` (the agent
     list's model), `Agent/` (the agent screen's model: reading,
-    answering, seen, and the words for each refusal) and `Terminal/`
+    answering, seen, and the words for each refusal; `ScreenReader` puts a
+    terminal's lines back into paragraphs, for drawing only), `Terminal/`
     (a live terminal's model: the stream's frames, the size, who may
-    type, the Ctrl latch, paste, and the words for each refusal). The
+    type, the Ctrl latch, paste, a hardware keyboard's keys, and the
+    words for each refusal), `Navigation/` (`Navigator`: what is open;
+    `open(agent:on:live:)` opens an agent from anywhere), `Look/` (the
+    desktop's palettes) and `Lock/` (when the app lock asks). The
     stream's socket is `Client/TerminalStream.swift`.
 - `.swift-format`: formatting rules for all Swift here.
 - `.github/workflows/ci.yml`: builds the app for the Simulator and runs
@@ -130,8 +138,12 @@ The Simulator has no camera. Debug builds take launch arguments instead:
 `-TempestOpenPairing YES` opens the scanner, `-TempestOpenMac YES` shows
 the first paired Mac, `-TempestScrollTo <repository or host>` scrolls
 the list there, `-TempestOpenAgent <label or id>` opens that agent's
-screen, and `-TempestDebugSend <text | key:name>` sends that once the
-screen has been read, for screenshots. For a live terminal (a shell
+screen, `-TempestOpenAgentID <id>` opens it the way a notification would,
+`-TempestDebugDraft <text>` leaves that half written, and
+`-TempestDebugSend <text | key:name>` sends that once the
+screen has been read, for screenshots. `-TempestHardwareKeyboard YES|NO`
+says whether there is a hardware keyboard (the Simulator usually claims
+one), and `-AppLock YES` turns the lock on for that launch. For a live terminal (a shell
 opens as one; `-TempestOpenLive YES` opens an agent's):
 `-TempestTerminalKeyboard YES` brings the keyboard up,
 `-TempestDebugSend <text>` types it (`\r` is Enter; `ctrl` holds Ctrl;

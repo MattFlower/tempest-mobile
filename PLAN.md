@@ -891,7 +891,7 @@ Done: the decision recorded here, and a notification arriving on a
 locked phone within a few seconds of an agent asking for input, with
 Tempest itself closed.
 
-#### Session 12: Polish [tempest-mobile] — built 2026-12-30, phone check to come
+#### Session 12: Polish [tempest-mobile] — built 2026-12-31, the size of the keys to be tried
 
 - iPad: a `NavigationSplitView` with the list beside the agent or
   terminal; a hardware keyboard in the terminal.
@@ -981,6 +981,25 @@ Decisions made in session 12:
   shows a padlock. An agent behind it does not count as seen, and no
   terminal stream is open. It guards the screens only: the pairing keys are
   as session 5 left them, and the setting says so.
+- **An agent's text is laid out for the phone,** not shown as the Mac's
+  terminal broke it. The first look was plain monospaced text, and on the
+  phone it was the one screen the user did not like: a sentence broken at
+  140 columns breaks again at 50. `ScreenReader` in TempestKit joins the
+  sentences again and tells apart what was asked, said, done and answered
+  by the signs agents put before them (`❯`, `⏺`, `⎿`). It is for drawing
+  only: no word is left out, no state is read from it, and what it does not
+  know keeps its columns. With "Wrap long lines" off, everything does.
+- **All of it is in Menlo,** the user's choice over the system's font for
+  words: Tempest's terminals and theirs use Meslo, which is Menlo with
+  other line spacing. The app's own words and keys are in the system's font.
+- **An agent's own colours are not there,** because `/screen` sends plain
+  text. If that is ever wanted, the daemon would send the runs of colour
+  and weight beside the text, as a new optional field.
+- **Keys** are round caps 32 points tall, in the system's font, like the
+  other buttons on iOS 26. What a finger can hit is still 44.
+- **On the user's iPhone Duo** (2026-12-31) the lock was tried both ways,
+  and the rest of what the check asked for worked. It found the agent that
+  was never read again, and the look above.
 
 #### Session 13: Release
 

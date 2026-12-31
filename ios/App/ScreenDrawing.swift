@@ -4,9 +4,10 @@ import UIKit
 /// How an agent's screen looks: the pieces `ScreenReader` finds, in the
 /// app's letters and colours.
 ///
-/// Words are in the system's font and folded at the width of the phone.
-/// Commands, output, code and tables are in a terminal's, a size smaller,
-/// and stay where they are. Unwrapped, everything is, in its columns.
+/// All of it is in the letters of the terminal it comes from. Words are
+/// folded at the width of the phone; commands, output, code and tables are
+/// a size smaller, and stay where they are. Unwrapped, everything is, in its
+/// columns.
 @MainActor
 struct ScreenDrawing {
     var wraps: Bool
@@ -16,6 +17,8 @@ struct ScreenDrawing {
     private let small: UIFont
     private let code: UIFont
     private let codeStrong: UIFont
+    /// For what the app says itself.
+    private let own: UIFont
     /// The width of a column.
     private let column: CGFloat
     /// Where words begin, to the right of the dot before them.
@@ -27,20 +30,19 @@ struct ScreenDrawing {
             UIFontMetrics(forTextStyle: style).scaledFont(for: font, maximumPointSize: most)
         }
         // Tempest's terminals on the Mac use Meslo, which is Menlo but for
-        // the space between lines, and its lines of a table meet.
-        func menlo(_ name: String, _ weight: UIFont.Weight) -> UIFont {
-            let font = UIFont(name: name, size: 11.5)
+        // the space between lines. The lines of a table meet in it.
+        func menlo(_ size: CGFloat, _ style: UIFont.TextStyle, bold: Bool = false) -> UIFont {
+            let font = UIFont(name: bold ? "Menlo-Bold" : "Menlo-Regular", size: size)
             return scaled(
-                font ?? .monospacedSystemFont(ofSize: 11.5, weight: weight), .footnote, upTo: 30)
+                font ?? .monospacedSystemFont(ofSize: size, weight: bold ? .bold : .regular),
+                style, upTo: size * 2.6)
         }
-        // Digits of one width, so that the items of a list line up.
-        words = scaled(
-            .monospacedDigitSystemFont(ofSize: 15, weight: .regular), .subheadline, upTo: 40)
-        strong = scaled(
-            .monospacedDigitSystemFont(ofSize: 15, weight: .semibold), .subheadline, upTo: 40)
-        small = scaled(.systemFont(ofSize: 13), .footnote, upTo: 32)
-        code = menlo("Menlo-Regular", .regular)
-        codeStrong = menlo("Menlo-Bold", .semibold)
+        words = menlo(12.5, .subheadline)
+        strong = menlo(12.5, .subheadline, bold: true)
+        small = menlo(11, .footnote)
+        code = menlo(11.5, .footnote)
+        codeStrong = menlo(11.5, .footnote, bold: true)
+        own = scaled(.systemFont(ofSize: 13), .footnote, upTo: 32)
         column = "0".size(in: code).width
         gutter = (words.pointSize * 1.2).rounded()
     }
@@ -60,7 +62,7 @@ struct ScreenDrawing {
         paragraph.paragraphSpacing = code.lineHeight / 2
         return NSAttributedString(
             string: note + "\n",
-            attributes: [.font: small, .foregroundColor: Self.quiet, .paragraphStyle: paragraph])
+            attributes: [.font: own, .foregroundColor: Self.quiet, .paragraphStyle: paragraph])
     }
 
     func text(_ pieces: [ScreenPiece]) -> NSAttributedString {
@@ -230,9 +232,7 @@ struct ScreenDrawing {
             for name in shown.names {
                 var range = NSRange(name, in: text)
                 range.location += from
-                drawn.addAttributes(
-                    [.font: code.withSize(words.pointSize * 0.86), .foregroundColor: Self.link],
-                    range: range)
+                drawn.addAttribute(.foregroundColor, value: Self.link, range: range)
             }
         default: break
         }

@@ -40,17 +40,34 @@ public struct ScreenPiece: Equatable, Sendable {
     public var indent: Int
     /// The terminal's own lines, as they are.
     public var raw: String
+
+    /// The first of those lines, counted from 0 in the text that was read,
+    /// and where in it the marker stands, or else the text, in UTF-16
+    /// units: as the daemon counts what it says of a line's colours.
+    public var line = 0
+    public var column = 0
+    /// Where each part of `text` was.
+    public var sources: [Source] = []
+
+    /// `length` units of `text`, from `at`, are those of `line` from
+    /// `column`.
+    public struct Source: Equatable, Sendable {
+        public var at: Int
+        public var line: Int
+        public var column: Int
+        public var length: Int
+    }
 }
 
 /// Reads an agent's plain text back into what it was laid out from, to be
 /// drawn for the width of a phone.
 ///
-/// The Mac sends the screen as text, without colours, and with every
-/// sentence broken where that terminal ends. What is said, done and asked
-/// is told apart by the signs that Claude, Codex and the like put before
-/// it. This is only about how a line looks: nothing is left out or
-/// reordered, no state is read from it, and what is not recognised is drawn
-/// as the terminal has it.
+/// The Mac sends the screen as text, with every sentence broken where that
+/// terminal ends, and its colours apart from it (`ScreenLooks`). What is
+/// said, done and asked is told apart by the signs that Claude, Codex and
+/// the like put before it. This is only about how a line looks: nothing is
+/// left out or reordered, no state is read from it, and what is not
+/// recognised is drawn as the terminal has it.
 public struct ScreenReader: Sendable {
     /// How wide the terminal is. A line that stops well short of it was
     /// ended by the program, and stays ended.
@@ -59,6 +76,9 @@ public struct ScreenReader: Sendable {
     private var afterRule = false
     /// Past the box to type in: only the agent's status line comes there.
     private var belowInput = false
+    /// In what an edit came to, where a line's code may begin right after
+    /// its sign. Elsewhere `8 -rw-r--r--` is a file.
+    private var inDiff = false
 
     private enum Block: Sendable { case none, asked, says, tool, result, input }
 
@@ -66,7 +86,8 @@ public struct ScreenReader: Sendable {
 
     /// The pieces of `text`, which follows what was read before.
     public mutating func read(_ text: String) -> [ScreenPiece] {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(Line.init)
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).enumerated()
+            .map { Line($1, index: $0) }
         var pieces: [ScreenPiece] = []
         var at = 0
         while at < lines.count {
@@ -76,15 +97,23 @@ public struct ScreenReader: Sendable {
     }
 
     /// One line, and what it was broken from.
-    private struct Line: Sendable {
+    fileprivate struct Line: Sendable {
         let raw: Substring
+        /// Which line of the text it is.
+        let index: Int
         let indent: Int
         let body: Substring
 
-        init(_ raw: Substring) {
+        init(_ raw: Substring, index: Int) {
             self.raw = raw
+            self.index = index
             body = raw.drop { $0 == " " }
             indent = raw.count - body.count
+        }
+
+        /// Where `part` of this line begins, in UTF-16 units.
+        func column(of part: Substring) -> Int {
+            raw.utf16.distance(from: raw.startIndex, to: part.startIndex)
         }
 
         var isBlank: Bool { body.isEmpty }
@@ -121,20 +150,18 @@ public struct ScreenReader: Sendable {
     /// that took.
     private mutating func next(_ lines: ArraySlice<Line>, into pieces: inout [ScreenPiece]) -> Int {
         let line = lines[lines.startIndex]
-        func piece(_ kind: ScreenPiece.Kind, _ text: some StringProtocol, marker: String = "")
+        func piece(_ kind: ScreenPiece.Kind, _ text: Substring, marker: String = "")
             -> ScreenPiece
         {
-            ScreenPiece(
-                kind: kind, marker: marker, text: String(text), indent: line.indent,
-                raw: String(line.raw))
+            ScreenPiece(kind, text, of: line, marker: marker)
         }
 
         if line.isBlank {
-            pieces.append(piece(.blank, ""))
+            pieces.append(piece(.blank, line.body))
             return 1
         }
         if let label = Self.rule(line.body) {
-            pieces.append(piece(label.isEmpty ? .rule : .quiet, label.isEmpty ? "" : line.body))
+            pieces.append(piece(label.isEmpty ? .rule : .quiet, label.isEmpty ? label : line.body))
             if block == .input { belowInput = true }
             block = .none
             afterRule = true
@@ -159,7 +186,7 @@ public struct ScreenReader: Sendable {
             return paragraph(lines, first: said, into: &pieces)
         }
         if let pointed = line.after(Self.pointers) ?? (line.indent == 0 ? line.after(">") : nil) {
-            if pointed.text.first?.isNumber == true, Line(pointed.text).item != nil {
+            if pointed.text.first?.isNumber == true, Line(pointed.text, index: 0).item != nil {
                 block = .none
                 pieces.append(piece(.choice(marked: true), pointed.text, marker: pointed.sign))
                 return 1
@@ -182,6 +209,7 @@ public struct ScreenReader: Sendable {
         }
         if let result = line.after(Self.results) {
             block = .result
+            inDiff = ["Added ", "Removed ", "Updated "].contains { result.text.hasPrefix($0) }
             pieces.append(piece(.result, result.text, marker: result.sign))
             return 1
         }
@@ -189,7 +217,7 @@ public struct ScreenReader: Sendable {
             pieces.append(piece(.quiet, line.body))
             return 1
         }
-        if let changed = Self.changed(line.body) {
+        if let changed = Self.changed(line.body, inDiff: inDiff && block == .result) {
             pieces.append(piece(changed, line.body))
             return 1
         }
@@ -206,8 +234,8 @@ public struct ScreenReader: Sendable {
             }
         }
         if block == .result, line.indent >= 3 {
-            let inDiff = Self.isNumbered(line.body)
-            pieces.append(piece(inDiff ? .unchanged : .result, line.body))
+            let numbered = Self.isNumbered(line.body)
+            pieces.append(piece(numbered ? .unchanged : .result, line.body))
             return 1
         }
         if Self.isCount(line.body) || Self.isHint(line.body) {
@@ -243,7 +271,7 @@ public struct ScreenReader: Sendable {
             } else {
                 whole.text += continues(lines[last], line) ? " " : "\u{2028}"
             }
-            whole.text += line.body
+            whole.append(line.body, of: line)
             whole.raw += String(repeating: "\n", count: gap + 1) + line.raw
             last = at
             at += 1
@@ -275,10 +303,7 @@ public struct ScreenReader: Sendable {
         }
         guard first != nil || Self.areSentences(words) else {
             for line in run {
-                pieces.append(
-                    ScreenPiece(
-                        kind: .plain, marker: "", text: String(line.body), indent: line.indent,
-                        raw: String(line.raw)))
+                pieces.append(ScreenPiece(.plain, line.body, of: line))
             }
             return run.count
         }
@@ -286,27 +311,21 @@ public struct ScreenReader: Sendable {
         var column = 0
         for (index, line) in zip(run.indices, run) {
             if index == run.startIndex, let first {
-                pieces.append(
-                    ScreenPiece(
-                        kind: .says, marker: first.sign, text: String(first.text), indent: 0,
-                        raw: String(line.raw)))
+                var said = ScreenPiece(.says, first.text, of: line, marker: first.sign)
+                said.indent = 0
+                pieces.append(said)
                 column = first.column
             } else if let item = line.item {
-                pieces.append(
-                    ScreenPiece(
-                        kind: .says, marker: item.sign, text: String(item.text),
-                        indent: line.indent, raw: String(line.raw)))
+                pieces.append(ScreenPiece(.says, item.text, of: line, marker: item.sign))
                 column = item.column
             } else if index > run.startIndex, line.indent == column,
                 continues(run[index - 1], line)
             {
-                pieces[pieces.count - 1].text += " " + line.body
+                pieces[pieces.count - 1].text += " "
+                pieces[pieces.count - 1].append(line.body, of: line)
                 pieces[pieces.count - 1].raw += "\n" + line.raw
             } else {
-                pieces.append(
-                    ScreenPiece(
-                        kind: .says, marker: "", text: String(line.body), indent: line.indent,
-                        raw: String(line.raw)))
+                pieces.append(ScreenPiece(.says, line.body, of: line))
                 column = line.indent
             }
         }
@@ -351,14 +370,15 @@ public struct ScreenReader: Sendable {
         return name.count
     }
 
-    /// `41 + let a = 1`: a line of a diff, by its number and sign.
-    private static func changed(_ body: Substring) -> ScreenPiece.Kind? {
+    /// `41 + let a = 1`: a line of a diff, by its number and sign. Known to
+    /// be `inDiff`, `41 +let a = 1` is one too.
+    private static func changed(_ body: Substring, inDiff: Bool = false) -> ScreenPiece.Kind? {
         let digits = body.prefix { $0.isASCII && $0.isNumber }
         guard !digits.isEmpty else { return nil }
         let rest = body.dropFirst(digits.count)
         let sign = rest.drop { $0 == " " }
         guard rest.first == " ", let first = sign.first, first == "+" || first == "-",
-            sign.count == 1 || sign.dropFirst().first == " "
+            inDiff || sign.count == 1 || sign.dropFirst().first == " "
         else { return nil }
         return first == "+" ? .added : .removed
     }
@@ -415,7 +435,7 @@ public struct ScreenReader: Sendable {
         guard letters * 2 > all, signs * 33 <= all else { return false }
         // `swift test --filter Reading` alone: a command, not a sentence.
         guard let first = lines.first, let last = lines.last?.last else { return false }
-        if Line(first).item != nil { return true }
+        if Line(first, index: 0).item != nil { return true }
         guard let start = first.first, start.isLowercase else { return true }
         return ".:?!…".contains(last)
     }
@@ -435,10 +455,7 @@ public struct ScreenReader: Sendable {
                         break
                     }
                     pieces[at].kind = .choice(marked: false)
-                    if !piece.marker.isEmpty {
-                        pieces[at].text = piece.marker + " " + piece.text
-                        pieces[at].marker = ""
-                    }
+                    if !piece.marker.isEmpty { pieces[at].takeInMarker() }
                     at += step
                 }
             }
@@ -448,9 +465,36 @@ public struct ScreenReader: Sendable {
 }
 
 extension ScreenPiece {
+    fileprivate init(
+        _ kind: Kind, _ text: Substring, of line: ScreenReader.Line, marker: String = ""
+    ) {
+        self.init(
+            kind: kind, marker: marker, text: "", indent: line.indent, raw: String(line.raw),
+            line: line.index, column: line.column(of: line.body), sources: [])
+        append(text, of: line)
+    }
+
+    fileprivate mutating func append(_ part: Substring, of line: ScreenReader.Line) {
+        guard !part.isEmpty else { return }
+        sources.append(
+            Source(
+                at: text.utf16.count, line: line.index, column: line.column(of: part),
+                length: part.utf16.count))
+        text += part
+    }
+
+    /// The marker as the start of the text.
+    fileprivate mutating func takeInMarker() {
+        let length = marker.utf16.count
+        for index in sources.indices { sources[index].at += length + 1 }
+        sources.insert(Source(at: 0, line: line, column: column, length: length), at: 0)
+        text = marker + " " + text
+        marker = ""
+    }
+
     /// The parts of the text that name something in a computer: a path, a
     /// file, an option, a function. The Mac's terminal has them in a
-    /// colour, and the text that comes from it does not say which they are.
+    /// colour. This is for when that is not known.
     public var names: [Range<String.Index>] {
         guard kind == .says || kind == .asked else { return [] }
         return text.split { $0 == " " || $0 == "\u{2028}" }.compactMap { word in

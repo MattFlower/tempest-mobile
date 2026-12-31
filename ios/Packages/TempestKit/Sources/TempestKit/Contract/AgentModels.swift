@@ -17,6 +17,9 @@ public struct AgentScreen: Codable, Sendable, Equatable {
     public var unchanged: Bool
     /// The screen as plain text. Nil when `unchanged`.
     public var text: String?
+    /// How `text` is drawn. Nil when that is not known just now, when
+    /// `unchanged`, and from daemons before 0.63.
+    public var colors: TextColors?
     /// Whether the top of `text` was cut off for size.
     public var truncated: Bool
     /// The terminal's size in cells.
@@ -32,7 +35,8 @@ public struct AgentScreen: Codable, Sendable, Equatable {
 
     public init(
         agentId: String, epoch: String, screen: String, version: String, unchanged: Bool = false,
-        text: String? = nil, truncated: Bool = false, columns: UInt16 = 80, rows: UInt16 = 24,
+        text: String? = nil, colors: TextColors? = nil, truncated: Bool = false,
+        columns: UInt16 = 80, rows: UInt16 = 24,
         status: AgentStatus, needs: String? = nil, turn: UInt64 = 0, inputRefused: String? = nil
     ) {
         self.agentId = agentId
@@ -41,6 +45,7 @@ public struct AgentScreen: Codable, Sendable, Equatable {
         self.version = version
         self.unchanged = unchanged
         self.text = text
+        self.colors = colors
         self.truncated = truncated
         self.columns = columns
         self.rows = rows
@@ -61,14 +66,21 @@ public struct AgentScreen: Codable, Sendable, Equatable {
 public struct AgentHistory: Codable, Sendable, Equatable {
     public var agentId: String
     public var text: String
+    /// How `text` is drawn. Nil when that is not known, and from daemons
+    /// before 0.63.
+    public var colors: TextColors?
     /// Whether the top of `text` was cut off for size.
     public var truncated: Bool
     /// False when there is more above that could not be read just now.
     public var complete: Bool
 
-    public init(agentId: String, text: String, truncated: Bool = false, complete: Bool = true) {
+    public init(
+        agentId: String, text: String, colors: TextColors? = nil, truncated: Bool = false,
+        complete: Bool = true
+    ) {
         self.agentId = agentId
         self.text = text
+        self.colors = colors
         self.truncated = truncated
         self.complete = complete
     }

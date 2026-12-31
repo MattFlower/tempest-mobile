@@ -118,8 +118,11 @@ public final class AgentScreenModel {
     public private(set) var shown: AgentScreen?
     /// The screen's text, fit to draw.
     public private(set) var screenText = ""
+    /// How the agent drew that, when it is known.
+    public private(set) var screenColors: TextColors?
     /// The history above the screen, fit to draw; empty until asked for.
     public private(set) var above = ""
+    public private(set) var aboveColors: TextColors?
     public private(set) var history: HistoryState = .none
     public private(set) var reading: Reading = .loading
     /// The agent's status: from the screen or the event stream, whichever
@@ -304,6 +307,8 @@ public final class AgentScreenModel {
             version = reply.version
             let drawn = ScreenText.display(text)
             if drawn != screenText { screenText = drawn }
+            let colors = ScreenText.colors(reply.colors, of: text)
+            if colors != screenColors { screenColors = colors }
         } else if var current = shown, reply.unchanged {
             // The same text; what goes with it may have moved on.
             current.epoch = reply.epoch
@@ -375,6 +380,8 @@ public final class AgentScreenModel {
             let text = ScreenText.above(history: reply.text, screen: shown?.text ?? "")
             let drawn = ScreenText.display(text)
             if drawn != above { above = drawn }
+            let colors = ScreenText.colors(reply.colors, of: text, from: reply.text)
+            if colors != aboveColors { aboveColors = colors }
             history = .loaded(complete: reply.complete, truncated: reply.truncated)
         } catch {
             history = .failed(CompanionError.from(error).localizedDescription)

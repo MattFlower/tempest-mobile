@@ -175,7 +175,7 @@ final class Scratch: @unchecked Sendable {
           status working
         }
         status idle
-        echo ready
+        printf '\033[1;32mready\033[0m to go\n'
         while IFS= read -r line; do
           echo "line $line" >> "$log"
           status working
@@ -621,6 +621,14 @@ struct IntegrationTests {
         #expect(!first.epoch.isEmpty && first.columns > 0 && first.rows > 0)
         let same = try await client.screen(agent: "agent-1", since: first.version)
         #expect(same.unchanged && same.text == nil)
+        // With its colours, and only those: "ready", bold and green.
+        let text = model.screenText.split(separator: "\n", omittingEmptySubsequences: false)
+        let at = try #require(text.firstIndex { $0.hasPrefix("ready to go") })
+        let colors = try #require(model.screenColors)
+        #expect(colors.lines.count == text.count)
+        let run = try #require(colors.lines[at].first)
+        #expect(colors.lines[at].count == 1 && run.start == 0 && run.length == 5)
+        #expect(colors.styles[run.style] == TextStyle(foreground: .palette(2), bold: true))
 
         // Send it a message: exactly that, once.
         model.draft = "hello there"

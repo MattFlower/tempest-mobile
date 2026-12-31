@@ -32,8 +32,10 @@ down any decision it made.
     `Keys/` (the phone's keys and the Keychain), `Client/`
     (`CompanionClient`, pinning, pairing, Bonjour), `List/` (the agent
     list's model), `Agent/` (the agent screen's model: reading,
-    answering, seen, and the words for each refusal; `ScreenReader` puts a
-    terminal's lines back into paragraphs, for drawing only), `Terminal/`
+    answering, seen, and the words for each refusal; for drawing only,
+    `ScreenReader` puts a terminal's lines back into paragraphs,
+    `ScreenLooks` finds the agent's colours for them, and `ScreenGlyphs`
+    is what a text view would draw wrongly), `Terminal/`
     (a live terminal's model: the stream's frames, the size, who may
     type, the Ctrl latch, paste, a hardware keyboard's keys, and the
     words for each refusal), `Navigation/` (`Navigator`: what is open;

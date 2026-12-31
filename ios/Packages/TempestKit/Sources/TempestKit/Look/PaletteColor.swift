@@ -86,4 +86,95 @@ public enum TerminalPalette {
         0x1d1f21, 0xcc6666, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xc5c8c6,
         0x666666, 0xd54e53, 0xb9ca4a, 0xe7c547, 0x7aa6da, 0xc397d8, 0x70c0b1, 0xeaeaea,
     ]
+
+    /// Any of the 256: those above, then xterm's cube and its greys.
+    public static func color(_ index: UInt8) -> UInt32 {
+        func grey(_ level: UInt32) -> UInt32 { level << 16 | level << 8 | level }
+        let index = Int(index)
+        switch index {
+        case 0..<16: return ansi[index]
+        case 16..<232:
+            func level(_ step: Int) -> UInt32 { step == 0 ? 0 : UInt32(55 + 40 * step) }
+            let place = index - 16
+            return level(place / 36) << 16 | level(place / 6 % 6) << 8 | level(place % 6)
+        default: return grey(UInt32(8 + 10 * (index - 232)))
+        }
+    }
+}
+
+extension TextColor {
+    /// Nil for the terminal's own.
+    public var rgb: UInt32? {
+        switch self {
+        case .palette(let index): TerminalPalette.color(index)
+        case .rgb(let value): value & 0xffffff
+        case .unknown: nil
+        }
+    }
+}
+
+/// What a `TextStyle` comes to on the phone.
+public struct TextInk: Equatable, Sendable {
+    public var foreground: UInt32
+    /// Nil where it is what the text is drawn on anyway.
+    public var background: UInt32?
+}
+
+extension TextStyle {
+    /// The background it asks for, if it asks for one. `ink` is what plain
+    /// text is written in.
+    public func background(plain ink: UInt32) -> UInt32? {
+        inverse ? foreground?.rgb ?? ink : background?.rgb
+    }
+
+    /// Its colours on `ground`, where plain text is `ink`.
+    ///
+    /// As the desktop has them, dim text being two thirds as bright, but
+    /// for one thing: the agent chose them for another ground, and maybe for
+    /// other eyes. A colour with less than `contrast` is moved towards white
+    /// or black until it has that much. On a background of its own, which
+    /// marks a word or two, the agent chose both, and two thirds of that
+    /// will do. `absorbed` is a background that is not to be drawn, since
+    /// `ground` stands for it.
+    public func ink(
+        on ground: UInt32, plain ink: UInt32, contrast: Double, absorbing absorbed: UInt32? = nil
+    ) -> TextInk {
+        var behind = background(plain: ink)
+        var front = inverse ? background?.rgb ?? ground : foreground?.rgb ?? ink
+        if behind == absorbed || behind == ground { behind = nil }
+        if dim {
+            func dimmed(_ shift: UInt32) -> UInt32 { (((front >> shift) & 0xff) * 2 / 3) << shift }
+            front = dimmed(16) | dimmed(8) | dimmed(0)
+        }
+        return TextInk(
+            foreground: PaletteColor.legible(
+                front, on: behind ?? ground, contrast: behind == nil ? contrast : contrast * 2 / 3),
+            background: behind)
+    }
+}
+
+extension PaletteColor {
+    /// `color`, or the nearest to it on the way to white or to black that
+    /// has `contrast` on `ground`; one of those two where nothing has.
+    static func legible(_ color: UInt32, on ground: UInt32, contrast least: Double) -> UInt32 {
+        guard contrast(color, ground) < least else { return color }
+        let found = [0xffffff, 0].compactMap { end in
+            (1...20).lazy.map { mix(color, end, Double($0) / 20) }
+                .first { contrast($0, ground) >= least }
+        }
+        func distance(_ other: UInt32) -> Int {
+            [16, 8, 0].reduce(0) { sum, shift in
+                sum + abs(Int((other >> shift) & 0xff) - Int((color >> shift) & 0xff))
+            }
+        }
+        return found.min { distance($0) < distance($1) }
+            ?? (contrast(0xffffff, ground) >= contrast(0, ground) ? 0xffffff : 0)
+    }
+
+    private static func mix(_ from: UInt32, _ to: UInt32, _ part: Double) -> UInt32 {
+        [16, 8, 0].reduce(UInt32(0)) { whole, shift in
+            let (a, b) = (Double((from >> shift) & 0xff), Double((to >> shift) & 0xff))
+            return whole | UInt32((a + (b - a) * part).rounded()) << shift
+        }
+    }
 }

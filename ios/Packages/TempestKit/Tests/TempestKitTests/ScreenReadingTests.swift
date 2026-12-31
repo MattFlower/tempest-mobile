@@ -204,6 +204,25 @@ struct ScreenReadingTests {
             words(pieces.map { $0.marker + " " + $0.text }.joined(separator: " ")) == words(text))
     }
 
+    @Test func codeMayBeginRightAfterADiffsSign() {
+        #expect(
+            kinds(
+                """
+                ⏺ Update(a.md)
+                  ⎿  Added 1 line, removed 1 line
+                      12  # Title
+                      13 -Old
+                      13 +New
+                """) == [.tool(name: 6), .result, .unchanged, .removed, .added])
+        #expect(
+            kinds(
+                """
+                ⏺ Bash(ls -s)
+                  ⎿  total 16
+                     8 -rw-r--r--  1 demo  staff  12 a.txt
+                """) == [.tool(name: 4), .result, .result])
+    }
+
     /// The history is read once, and the screen again and again after it.
     @Test func theScreenGoesOnWhereTheHistoryStops() {
         var reader = ScreenReader(columns: 60)

@@ -16,18 +16,16 @@ public enum ScreenText {
         out.reserveCapacity(raw.unicodeScalars.count)
         for scalar in raw.unicodeScalars {
             switch scalar.value {
+            case _ where isDropped(scalar.value):
+                continue
             case 0x0A, 0x09:
                 out.append(scalar)
-            case 0x0D:
-                continue
             case 0x00...0x1F:
                 out.append(Unicode.Scalar(0x2400 + scalar.value) ?? "\u{FFFD}")
             case 0x7F:
                 out.append("\u{2421}")
             case 0x80...0x9F:
                 out.append("\u{FFFD}")
-            case 0x202A...0x202E, 0x2066...0x2069, 0x200E, 0x200F, 0x061C:
-                continue
             case 0x2028, 0x2029, 0x85:
                 out.append(" ")
             default:
@@ -35,6 +33,48 @@ public enum ScreenText {
             }
         }
         return String(out)
+    }
+
+    /// What `display` leaves out: carriage returns, and what reorders text.
+    private static func isDropped(_ value: UInt32) -> Bool {
+        switch value {
+        case 0x0D, 0x202A...0x202E, 0x2066...0x2069, 0x200E, 0x200F, 0x061C: true
+        default: false
+        }
+    }
+
+    /// The colours of `display(raw)`, from those of `raw`: what comes after
+    /// a character that was left out has moved up. (What `display` puts in
+    /// the place of a character is as long as it.) Nil when they are not
+    /// the colours of `raw` at all.
+    static func colors(_ colors: TextColors?, of raw: String) -> TextColors? {
+        guard var colors else { return nil }
+        let lines = raw.utf16.split(separator: 0x0A, omittingEmptySubsequences: false)
+        guard lines.count == colors.lines.count else { return nil }
+        for (index, line) in lines.enumerated() where !colors.lines[index].isEmpty {
+            let dropped = line.enumerated().filter { isDropped(UInt32($1)) }.map(\.offset)
+            guard !dropped.isEmpty else { continue }
+            colors.lines[index] = colors.lines[index].compactMap { run in
+                let before = dropped.count { $0 < run.start }
+                let within = dropped.count { $0 >= run.start && $0 < run.start + run.length }
+                guard run.length > within else { return nil }
+                return StyleRun(
+                    start: run.start - before, length: run.length - within, style: run.style)
+            }
+        }
+        return colors
+    }
+
+    /// The colours of `above`, which is the top of `history`.
+    static func colors(_ colors: TextColors?, of above: String, from history: String)
+        -> TextColors?
+    {
+        guard var colors,
+            colors.lines.count == history.utf16.count(where: { $0 == 0x0A }) + 1
+        else { return nil }
+        let count = above.utf16.count { $0 == 0x0A } + 1
+        colors.lines = Array(colors.lines.prefix(count))
+        return self.colors(colors, of: above)
     }
 
     /// The part of `history` that lies above the screen. `history` ends

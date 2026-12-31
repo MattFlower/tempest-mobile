@@ -47,6 +47,7 @@ final class ScriptedAgent: AgentAPI, Sendable {
             if since == screen.version {
                 screen.unchanged = true
                 screen.text = nil
+                screen.colors = nil
             }
             return screen
         }
@@ -316,6 +317,41 @@ struct AgentScreenModelTests {
         #expect(model.history == .failed("The Mac can't reach the machine this agent runs on."))
         #expect(model.above == "row 1\nrow 2", "what was read stays")
         model.setVisible(false)
+    }
+
+    @Test func theScreenAndItsHistoryHaveTheirColors() async {
+        let bold = [TextStyle(bold: true)]
+        let run = [StyleRun(start: 0, length: 3, style: 0)]
+        let mac = ScriptedAgent()
+        mac.state.withLock {
+            $0.screen.text = "row 3\n> "
+            $0.screen.colors = TextColors(styles: bold, lines: [run, []])
+            $0.history = AgentHistory(
+                agentId: "a1", text: "row 1\nrow 2\nrow 3\n> ",
+                colors: TextColors(styles: bold, lines: [[], run, run, []]))
+        }
+        let model = model(mac)
+        await model.loadHistory()
+        #expect(model.above == "row 1\nrow 2")
+        #expect(model.aboveColors == TextColors(styles: bold, lines: [[], run]))
+        #expect(model.screenColors == TextColors(styles: bold, lines: [run, []]))
+        // Unchanged: the colours are those of the text that stays.
+        await model.refresh()
+        #expect(model.screenColors == TextColors(styles: bold, lines: [run, []]))
+        // The same text in other colours, and then in none that are known.
+        mac.show {
+            $0.version = "v2"
+            $0.colors = TextColors(styles: bold, lines: [[], run])
+        }
+        await model.refresh()
+        #expect(model.screenText == "row 3\n> ")
+        #expect(model.screenColors == TextColors(styles: bold, lines: [[], run]))
+        mac.show {
+            $0.version = "v3"
+            $0.colors = nil
+        }
+        await model.refresh()
+        #expect(model.screenColors == nil && model.aboveColors != nil)
     }
 
     // MARK: Request ids
@@ -894,6 +930,35 @@ struct ScreenTextTests {
         #expect(ScreenText.display(line).count == line.count)
         let tall = (0..<5_000).map { "row \($0)" }.joined(separator: "\n")
         #expect(ScreenText.above(history: tall, screen: "row 4998\nrow 4999").hasSuffix("row 4997"))
+    }
+
+    /// Colours go with the text through all that is done to it before it is
+    /// drawn.
+    @Test func colorsStayWithTheirText() {
+        func run(_ start: Int, _ length: Int) -> StyleRun {
+            StyleRun(start: start, length: length, style: 0)
+        }
+        func colors(_ lines: [[StyleRun]]) -> TextColors {
+            TextColors(styles: [TextStyle(bold: true)], lines: lines)
+        }
+        // A character that is left out; one that is replaced; none.
+        let raw = "a\u{202E}bc \u{200F}de\n\u{1B}x\u{2028}y\nplain"
+        #expect(ScreenText.display(raw) == "abc de\n␛x y\nplain")
+        #expect(
+            ScreenText.colors(colors([[run(0, 3), run(5, 3)], [run(3, 1)], []]), of: raw)
+                == colors([[run(0, 2), run(4, 2)], [run(3, 1)], []]))
+        #expect(ScreenText.colors(colors([[run(1, 1)]]), of: "a\u{202E}b") == colors([[]]))
+        // Those of another text are none.
+        #expect(ScreenText.colors(colors([[]]), of: raw) == nil)
+        #expect(ScreenText.colors(nil, of: raw) == nil)
+
+        let history = "one  \r\ntwo\nthree\nfour"
+        let above = ScreenText.above(history: history, screen: "three\nfour")
+        #expect(above == "one\ntwo")
+        let all = colors([[run(0, 3)], [run(1, 1)], [run(2, 1)], []])
+        #expect(
+            ScreenText.colors(all, of: above, from: history) == colors([[run(0, 3)], [run(1, 1)]]))
+        #expect(ScreenText.colors(colors([[]]), of: above, from: history) == nil)
     }
 
     @Test func historyJoinsTheScreenWhereTheyOverlap() {

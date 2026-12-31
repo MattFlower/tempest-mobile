@@ -684,6 +684,8 @@ final class TerminalKeyBar: UIInputView {
         super.init(
             frame: CGRect(x: 0, y: 0, width: 320, height: Self.height), inputViewStyle: .keyboard)
         allowsSelfSizing = true
+        // Unfolded, it lies over the list as well as the terminal.
+        backgroundColor = UIColor(rgb: TerminalPalette.background)
         translatesAutoresizingMaskIntoConstraints = false
 
         let row = UIStackView()

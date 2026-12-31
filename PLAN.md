@@ -891,17 +891,90 @@ Done: the decision recorded here, and a notification arriving on a
 locked phone within a few seconds of an agent asking for input, with
 Tempest itself closed.
 
-#### Session 12: Polish [tempest-mobile]
+#### Session 12: Polish [tempest-mobile] — built 2026-12-30, phone check to come
 
 - iPad: a `NavigationSplitView` with the list beside the agent or
   terminal; a hardware keyboard in the terminal.
-- Tempest's dark and light palettes (tempest3 `app_view/theme.rs`).
+- Tempest's dark and light palettes (tempest3
+  `crates/tempest-ui/src/theme.rs`; the terminal's colours are in
+  `crates/tempest-term/src/palette.rs`).
 - The app icon: done 2026-12-30, ahead of the session. `ios/Art/AppIcon.svg`
   is the Mac icon's own artwork, filling the square.
 - Accessibility: Dynamic Type, VoiceOver labels for status dots,
   contrast. Haptics for sending and interrupting.
 - An optional Face ID lock on opening the app (session 5 chose no
   biometry on each key use).
+
+It was done before sessions 9 to 11, which it does not depend on.
+
+Decisions made in session 12:
+
+- **What is open is a model,** `Navigator` in TempestKit, not SwiftUI's own
+  state. The split view, the one column of a narrow window, the keyboard
+  shortcuts and debug arguments all read and change it, so folding cannot
+  lose what is open. **`navigator.open(agent:on:live:)`** opens an agent
+  from anywhere else: session 9 calls it for the agent it started, session
+  11 for the one in a notification. It answers false for a Mac that is not
+  paired, closes any sheet, and works before the list has loaded.
+- **Room for session 9:** the trailing end of the list's toolbar is empty,
+  for "new agent" and "new worktree". Macs and settings are in one menu at
+  the leading end.
+- **Folding** moves a whole column out of its window and back, and iOS
+  takes the keyboard away as it does. The message box and the terminal ask
+  for it again if they had it just before. The top line of the text screen
+  and the place and zoom of the terminal are noted as the user scrolls, not
+  read back afterwards: unfolded, everything may fit, and the scroll view
+  then forgets.
+- **One window only.** Two windows on one terminal or one draft would need
+  rules nobody has asked for.
+- **A hardware keyboard** is read key by key before SwiftTerm sees it, with
+  a port of the desktop's `tempest-term/src/keys.rs`, so that a key sends
+  what it would on the Mac, including the kitty protocol where a program
+  asks for it. Option is always Meta (as on the desktop), ⌘. is Esc for
+  keyboards that have none, and Page Up and Down go to the program while
+  Shift with them scrolls. Everything goes through session 8's gate on who
+  may type. With a keyboard attached the key bar and the Keyboard button
+  are gone, and an open terminal takes keys without being touched first.
+- **Repeating a held key** is done here, for arrows, Backspace, Delete and
+  paging. SwiftTerm keeps the end of a press to itself, so each repeat
+  first checks that the press is still going on.
+- **Shortcuts:** ⌘⏎ sends the message, ⌘L switches between text and live
+  terminal, ⌘⇧A opens the next agent that needs you, ⌘⇧] and ⌘⇧[ the next
+  and previous in the list, ⌘, the settings. Holding ⌘ on an iPad lists
+  them.
+- **Colours** are the desktop's, as pairs in TempestKit with a test of
+  their contrast (4.5 to 1 for words). The status dots are unchanged. A
+  live terminal is dark in both themes, as on the desktop, with the
+  desktop's 16 colours. Increase Contrast darkens the quiet text.
+- **Text size:** everything read scales to the largest size, the terminal's
+  text included (a fit never chooses less than 6 to 15 pt, by the text
+  size; a pinch now zooms up to 4×). Bars and keys stop growing part way,
+  since they would leave no room for what is under them, and show the
+  system's large label when held.
+- **VoiceOver and a live terminal:** it is one element. Its value is the
+  line the cursor is on; it can be read line by line, and a "Read the
+  screen" action reads it all. Output is never read as it arrives: a build
+  or an agent's redraws would talk without end. Only a change of status or
+  of the connection is announced. The agent's text screen is the better
+  place to read, and has "Read the last lines". SwiftTerm itself posts a
+  layout-changed notification with every frame it draws, with no way to
+  turn that off.
+- **Haptics:** a light tap when the Mac has accepted a message (not when
+  the button is pressed), a heavier one for an interrupt or Ctrl-C.
+  Nothing for other keys.
+- **The lock** is off by default. It asks at every launch, and on coming
+  back after **a minute** or more in the background: long enough to look
+  something up or copy a code from another app, short enough that a phone
+  put down is locked. Once locked it stays so until it is answered. Face
+  ID or Touch ID, then the passcode. It asks to be turned on and to be
+  turned off. If
+  the passcode is removed from the phone the lock turns itself off and says
+  so, since it could never open again.
+- **The lock is a window above everything,** sheets included, and takes
+  the hardware keyboard while it is up. With the lock on, the app switcher
+  shows a padlock. An agent behind it does not count as seen, and no
+  terminal stream is open. It guards the screens only: the pairing keys are
+  as session 5 left them, and the setting says so.
 
 #### Session 13: Release
 

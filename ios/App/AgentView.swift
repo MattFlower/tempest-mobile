@@ -12,6 +12,7 @@ struct AgentView: View {
     /// (reconnecting), for the title and the header.
     @State private var lastItem: ListItem?
     @State private var debugSent = false
+    @State private var viewer = UUID()
 
     var body: some View {
         let model = connection.screen(for: agentID)
@@ -53,8 +54,7 @@ struct AgentView: View {
                 .disabled(model.screenText.isEmpty)
             }
         }
-        .onAppear { model.setVisible(true) }
-        .onDisappear { model.setVisible(false) }
+        .onScreen { model.setVisible($0, to: viewer) }
         .onChange(of: isInFront, initial: true) { _, inFront in
             // Not the app switcher, not under Notification Centre, and not
             // behind the app's lock.
@@ -429,6 +429,7 @@ private struct KeysRow: View {
 private struct ReplyBox: View {
     @Bindable var model: AgentScreenModel
     @State private var slow = false
+    @State private var slowTimer: Task<Void, Never>?
     @FocusState private var isWriting: Bool
     /// It was being written in when the phone was folded.
     @State private var wasWriting = false
@@ -489,11 +490,14 @@ private struct ReplyBox: View {
                 isWriting = true
             }
         #endif
-        .task(id: model.busy == .sending) {
+        .onChange(of: model.busy == .sending, initial: true) { _, sending in
+            slowTimer?.cancel()
             slow = false
-            guard model.busy == .sending else { return }
-            try? await Task.sleep(for: .seconds(2))
-            if !Task.isCancelled { slow = true }
+            guard sending else { return }
+            slowTimer = Task {
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { slow = true }
+            }
         }
     }
 }

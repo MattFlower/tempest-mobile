@@ -56,7 +56,9 @@ struct RootView: View {
     private var compactColumn: Binding<NavigationSplitViewColumn> {
         Binding(
             get: { navigator.opened == nil ? .sidebar : .detail },
-            set: { if $0 == .sidebar { navigator.close() } })
+            // SwiftUI says "the list" for any step back, from a live
+            // terminal too.
+            set: { if $0 == .sidebar { navigator.back() } })
     }
 
     private func connection(of route: ItemRoute) -> MacConnection? {

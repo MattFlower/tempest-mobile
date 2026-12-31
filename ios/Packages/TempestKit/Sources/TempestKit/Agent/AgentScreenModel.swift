@@ -141,7 +141,7 @@ public final class AgentScreenModel {
 
     @ObservationIgnored private let api: @MainActor () -> (any AgentAPI)?
     @ObservationIgnored private let timing: Timing
-    @ObservationIgnored private var visible = false
+    @ObservationIgnored private var viewers: Set<AnyHashable> = []
     @ObservationIgnored private var foreground = true
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var sleeper: Task<Void, Never>?
@@ -172,11 +172,12 @@ public final class AgentScreenModel {
     /// Whether the agent's screen is really in front of the user: the view
     /// is showing and the app is in the foreground. Only then is it read,
     /// and only then can a turn be marked seen.
-    public var isInFront: Bool { visible && foreground }
+    public var isInFront: Bool { !viewers.isEmpty && foreground }
 
-    /// The view came on screen, or left it.
-    public func setVisible(_ visible: Bool) {
-        self.visible = visible
+    /// A view of it came on screen, or left it. `viewer` tells them apart:
+    /// opened again, the old view may leave after the new one has come.
+    public func setVisible(_ visible: Bool, to viewer: AnyHashable = 0) {
+        if visible { viewers.insert(viewer) } else { viewers.remove(viewer) }
         frontChanged()
     }
 

@@ -32,6 +32,17 @@ struct NavigatorTests {
         Navigator(knows: { macs.paired.contains($0) }, show: { macs.shown = $0 })
     }
 
+    @Test func backIsOneStepAtATime() {
+        let navigator = Navigator()
+        navigator.open(agent: "a", on: "mac", live: true)
+        #expect(navigator.above.count == 1)
+        navigator.back()
+        #expect(navigator.above.isEmpty)
+        #expect(navigator.opened?.item == "a")
+        navigator.back()
+        #expect(navigator.opened == nil)
+    }
+
     @Test func anAgentIsOpenedByItsIdBeforeTheListHasIt() {
         let macs = Macs()
         let navigator = Self.navigator(macs)

@@ -16,6 +16,8 @@ struct LiveTerminalView: View {
     /// What the list last said of it, kept while the list is away.
     @State private var lastItem: ListItem?
     @State private var flash: String?
+    @State private var isShown = false
+    @State private var asking: Task<Void, Never>?
     @State private var measured: String?
     @State private var measuring = false
     @State private var debugStarted = false
@@ -96,10 +98,10 @@ struct LiveTerminalView: View {
         } message: {
             Text(measured ?? "")
         }
-        .onAppear { model.setVisible(true) }
-        .onDisappear {
-            controller.hideKeyboard()
-            model.setVisible(false)
+        .onScreen { shown in
+            if !shown { controller.hideKeyboard() }
+            model.setVisible(shown)
+            isShown = shown
         }
         .onChange(of: isInFront, initial: true) { _, inFront in
             model.setForeground(inFront)
@@ -120,10 +122,14 @@ struct LiveTerminalView: View {
         }
         // The switch was changed on the Mac since `hello` was asked: ask
         // again, until the two agree.
-        .task(id: model.helloIsStale) {
-            while model.helloIsStale && !Task.isCancelled {
-                await connection.refreshHello()
-                try? await Task.sleep(for: .seconds(2))
+        .onChange(of: isShown && model.helloIsStale, initial: true) { _, ask in
+            asking?.cancel()
+            guard ask else { return }
+            asking = Task {
+                while model.visible, model.helloIsStale, !Task.isCancelled {
+                    await connection.refreshHello()
+                    try? await Task.sleep(for: .seconds(2))
+                }
             }
         }
         .onChange(of: model.flash) { _, new in show(new) }

@@ -925,6 +925,12 @@ Decisions made in session 12:
   and the place and zoom of the terminal are noted as the user scrolls, not
   read back afterwards: unfolded, everything may fit, and the scroll view
   then forgets.
+- **On screen or not** is read from the window, with `onScreen` in
+  `Theme.swift`, never from `onAppear`, `onDisappear` or `task`. In the one
+  column of a narrow split view SwiftUI calls the first two together each
+  time but the first, with the view in plain sight. The first try on the
+  phone found it: an agent opened again was never read. SwiftUI also says
+  "the list" for any step back, so `Navigator.back()` takes one at a time.
 - **One window only.** Two windows on one terminal or one draft would need
   rules nobody has asked for.
 - **A hardware keyboard** is read key by key before SwiftTerm sees it, with

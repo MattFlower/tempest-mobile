@@ -632,6 +632,21 @@ struct AgentScreenModelTests {
 
     // MARK: Seen
 
+    /// Closed and opened again, an agent has two views for a moment, and
+    /// the old one may be the last to say anything.
+    @Test func anOldViewLeavingDoesNotStopTheNewOne() async {
+        let mac = ScriptedAgent()
+        let model = model(mac)
+        model.setVisible(true, to: "old")
+        model.setVisible(true, to: "new")
+        model.setVisible(false, to: "old")
+        #expect(model.isInFront)
+        await eventually("read") { model.reading == .live }
+
+        model.setVisible(false, to: "new")
+        #expect(!model.isInFront)
+    }
+
     @Test func aFinishedTurnIsMarkedSeenOnlyWhileInFront() async {
         let mac = ScriptedAgent()
         mac.show {

@@ -97,6 +97,12 @@ public final class Navigator {
 
     public func close() { choose(nil) }
 
+    /// One step back on a narrow screen: from a live terminal to its agent,
+    /// and from there to the list.
+    public func back() {
+        if above.isEmpty { close() } else { above.removeLast() }
+    }
+
     /// The list now shows this Mac. What was open on another is closed.
     public func shows(mac: String?) {
         if let opened, opened.mac != mac { close() }

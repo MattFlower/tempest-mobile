@@ -178,24 +178,44 @@ extension EnvironmentValues {
     @Entry var isInFront = true
 }
 
+extension View {
+    /// Whether this view is really on screen, said each time that changes.
+    ///
+    /// In place of `onAppear` and `onDisappear` (and `task`, which goes by
+    /// them): in the one column of a narrow split view SwiftUI says that
+    /// what is opened has appeared and at once that it has disappeared,
+    /// every time but the first, while it is there to be read.
+    func onScreen(_ changed: @escaping (Bool) -> Void) -> some View {
+        background { WindowWatcher(shown: changed) }
+    }
+}
+
 /// Says when the view it is behind leaves its window and is back in one.
 /// Folding or unfolding the phone does that to a whole column, and SwiftUI
 /// tells nobody: the views stay, and only lose the keyboard.
 struct WindowWatcher: UIViewRepresentable {
-    let leaving: () -> Void
-    let returned: () -> Void
+    /// About to leave, for whatever reason.
+    var leaving: (() -> Void)?
+    /// Back after leaving.
+    var returned: (() -> Void)?
+    /// In a window or not, once that has settled: a fold, out and in again
+    /// at once, says nothing.
+    var shown: ((Bool) -> Void)?
 
     func makeUIView(context: Context) -> Watcher { Watcher() }
 
     func updateUIView(_ view: Watcher, context: Context) {
         view.leaving = leaving
         view.returned = returned
+        view.shown = shown
     }
 
     final class Watcher: UIView {
         var leaving: (() -> Void)?
         var returned: (() -> Void)?
+        var shown: ((Bool) -> Void)?
         private var left = false
+        private var wasShown = false
 
         override func willMove(toWindow window: UIWindow?) {
             super.willMove(toWindow: window)
@@ -206,10 +226,18 @@ struct WindowWatcher: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            // Held until then: a view that has left for good says so too.
+            DispatchQueue.main.async { self.settled() }
             guard window != nil, left else { return }
             left = false
             // Once everything else is in place too.
             DispatchQueue.main.async { [weak self] in self?.returned?() }
+        }
+
+        private func settled() {
+            guard wasShown != (window != nil) else { return }
+            wasShown.toggle()
+            shown?(wasShown)
         }
     }
 }

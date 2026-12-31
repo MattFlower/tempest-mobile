@@ -230,6 +230,7 @@ private struct AgentHeader: View {
 /// reply box. What the daemon would refuse is not offered.
 private struct AnswerBar: View {
     @Bindable var model: AgentScreenModel
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -244,6 +245,9 @@ private struct AnswerBar: View {
                 switch model.keyboard {
                 case .all:
                     KeysRow(model: model, keys: KeysRow.all).inBar()
+                        // The finger's room around the caps parts them from
+                        // the message, until they are as large as it.
+                        .padding(.vertical, typeSize.isAccessibilitySize ? 0 : -5)
                     ReplyBox(model: model)
                 case .leavingShellMode:
                     quiet(
@@ -339,7 +343,6 @@ private struct KeysRow: View {
     let model: AgentScreenModel
     let keys: [Key]
     @State private var stopping = false
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// What prompts ask for first, then the rest of what the daemon offers.
     static let all: [Key] =
@@ -348,15 +351,14 @@ private struct KeysRow: View {
         + (4...9).map(Key.digit) + [.digit(0), .pageUp, .pageDown]
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+                HStack(spacing: 0) {
                     ForEach(keys, id: \.self) { key in
                         Button {
                             Task { await model.press(key) }
                         } label: {
-                            Text(typeSize.isAccessibilitySize ? Self.shortCap(key) : Self.cap(key))
-                                .font(.system(.callout, design: .monospaced).weight(.medium))
+                            Self.cap(key)
                                 .opacity(model.busy == .pressing(key) ? 0.3 : 1)
                                 .overlay {
                                     if model.busy == .pressing(key) { ProgressView() }
@@ -370,16 +372,14 @@ private struct KeysRow: View {
                         }
                     }
                 }
-                .padding(.vertical, 1)
             }
             // Interrupt and Ctrl-C can end work, so they are behind one
             // button, away from the keys, and asked about.
             Button(role: .destructive) {
                 stopping = true
             } label: {
-                Label("Stop", systemImage: "stop.circle")
+                Label("Stop", systemImage: "stop.fill")
                     .labelStyle(.iconOnly)
-                    .font(.title3)
                     .overlay {
                         if model.busy == .interrupting || model.busy == .pressing(.ctrlC) {
                             ProgressView()
@@ -404,23 +404,23 @@ private struct KeysRow: View {
         }
     }
 
-    static func shortCap(_ key: Key) -> String { key == .enter ? "⏎" : cap(key) }
-
-    static func cap(_ key: Key) -> String {
-        switch key {
-        case .enter: "⏎ Enter"
-        case .esc: "Esc"
-        case .up: "↑"
-        case .down: "↓"
-        case .left: "←"
-        case .right: "→"
-        case .tab: "Tab"
-        case .shiftTab: "⇧Tab"
-        case .space: "Space"
-        case .backspace: "⌫"
-        case .pageUp: "PgUp"
-        case .pageDown: "PgDn"
-        default: key.rawValue
+    /// In the same symbols and words as the keys of a keyboard.
+    private static func cap(_ key: Key) -> Text {
+        func symbol(_ name: String) -> Text { Text(Image(systemName: name)) }
+        return switch key {
+        case .enter: symbol("return")
+        case .esc: Text("esc")
+        case .up: symbol("arrow.up")
+        case .down: symbol("arrow.down")
+        case .left: symbol("arrow.left")
+        case .right: symbol("arrow.right")
+        case .tab: Text("tab")
+        case .shiftTab: Text("\(symbol("shift"))\u{2009}tab")
+        case .space: Text("space")
+        case .backspace: symbol("delete.left")
+        case .pageUp: Text("pg up")
+        case .pageDown: Text("pg dn")
+        default: Text(key.rawValue)
         }
     }
 }

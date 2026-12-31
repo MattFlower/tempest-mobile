@@ -76,21 +76,24 @@ extension Color {
 /// The least a finger should have to hit.
 let touchTarget: CGFloat = 44
 
-/// A key on a bar: the desktop's grey button, tall enough for a finger.
+/// A key on a bar, or a small button in a notice: a cap as round as the
+/// system's own buttons beside it, and as small as its words allow. The
+/// finger's room is around it.
 struct KeyButtonStyle: ButtonStyle {
     var color: Color = Palette.text
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .padding(.horizontal, 10)
-            .frame(minWidth: touchTarget, minHeight: touchTarget)
+            .font(.subheadline.weight(.medium))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .frame(minWidth: 40, minHeight: 32)
             .foregroundStyle(color)
-            .background(
-                Palette.key.opacity(configuration.isPressed ? 0.6 : 1),
-                in: RoundedRectangle(cornerRadius: 10)
-            )
+            .background(Palette.key.opacity(configuration.isPressed ? 0.6 : 1), in: Capsule())
             .opacity(isEnabled ? 1 : 0.45)
+            .padding(.horizontal, 3)
+            .frame(minWidth: touchTarget, minHeight: touchTarget)
             .contentShape(Rectangle())
     }
 }

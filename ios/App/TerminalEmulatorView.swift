@@ -749,17 +749,17 @@ final class TerminalKeyBar: UIInputView {
 
     private func makeButton(_ key: Key, title: String, symbol: String?, name: String) -> UIButton {
         var look = UIButton.Configuration.gray()
-        look.cornerStyle = .medium
+        look.cornerStyle = .capsule
         look.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 6, bottom: 7, trailing: 6)
         look.background.backgroundInsets = NSDirectionalEdgeInsets(
-            top: 5, leading: 2, bottom: 5, trailing: 2)
+            top: 8, leading: 2, bottom: 8, trailing: 2)
         if let symbol {
             look.image = UIImage(
                 systemName: symbol,
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
         } else {
             var text = AttributedString(title)
-            text.font = UIFont.monospacedSystemFont(ofSize: 14, weight: .medium)
+            text.font = UIFont.systemFont(ofSize: 15, weight: .medium)
             look.attributedTitle = text
         }
         let button = UIButton(configuration: look)

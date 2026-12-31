@@ -816,6 +816,8 @@ contract is vendored from that commit. Releases have it since 0.53.0.
 - App: new agent (worktree, agent, model, effort, plan mode, prompt);
   new worktree with an agent (repo, name, branch). After launching, open
   the new agent.
+- The app has the API's types already: they came with the contract of
+  Tempest 0.63 (`Contract/StartModels.swift`). Nothing uses them yet.
 
 Done: start a worktree and an agent from the phone, and see it appear in
 the desktop sidebar.
@@ -992,10 +994,24 @@ Decisions made in session 12:
 - **All of it is in Menlo,** the user's choice over the system's font for
   words: Tempest's terminals and theirs use Meslo, which is Menlo with
   other line spacing. The app's own words and keys are in the system's font.
-- **An agent's own colours are not there yet,** because `/screen` sends
-  plain text. The user wants them, always sent: tempest3's branch
-  `companion-screen-colors` (begun 2026-12-31) adds them beside the text as
-  a new optional field. Drawing them here comes after it.
+- **An agent's own colours** came right after this session (2026-12-31),
+  once Tempest 0.63 sent them: `colors` beside the text of `/screen` and
+  `/history`, always, which the user chose over asking for them. The layout
+  stays the app's (cards, sizes, indents), and the ink and the weight are
+  the agent's: when they are known, the app adds no emphasis of its own.
+  When they are not (an older Tempest, or a screen the daemon could not
+  get them for), or when the text has none at all, it looks as it did.
+  - A paragraph that stands on one background, as a line of a diff does,
+    has it from edge to edge. What the user said keeps the app's card.
+  - Colours 0 to 15 are the desktop's. A colour that would be hard to read
+    is moved towards white or black until it has a contrast of 4.5 on what
+    is behind it, or 7 with Increase Contrast; on a mark behind a word,
+    where the agent chose both colours, 3 and 4.7. With Increase Contrast
+    plain text is white, so that what is dim still looks dim beside it.
+  - Blinking text, and a background past the end of a line, are not sent.
+- **Icons of a Nerd Font** (in a status line, mostly) are left out where the
+  phone has no glyph for them. Before, each was a boxed question mark. The
+  font is not shipped with the app for this.
 - **An agent's text is dark in both themes,** as a live terminal is (the
   user's choice, over a switch). Agents pick exact colours for Tempest's
   terminals, which are always dark, and on a light ground some could not be

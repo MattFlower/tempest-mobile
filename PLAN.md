@@ -891,7 +891,7 @@ Done: the decision recorded here, and a notification arriving on a
 locked phone within a few seconds of an agent asking for input, with
 Tempest itself closed.
 
-#### Session 12: Polish [tempest-mobile] — built 2026-12-31, the size of the keys to be tried
+#### Session 12: Polish [tempest-mobile] — done 2026-12-31
 
 - iPad: a `NavigationSplitView` with the list beside the agent or
   terminal; a hardware keyboard in the terminal.
@@ -996,7 +996,8 @@ Decisions made in session 12:
   text. If that is ever wanted, the daemon would send the runs of colour
   and weight beside the text, as a new optional field.
 - **Keys** are round caps 32 points tall, in the system's font, like the
-  other buttons on iOS 26. What a finger can hit is still 44.
+  other buttons on iOS 26. What a finger can hit is still 44. The user
+  tried them on the phone, in case they were too small, and kept them.
 - **On the user's iPhone Duo** (2026-12-31) the lock was tried both ways,
   and the rest of what the check asked for worked. It found the agent that
   was never read again, and the look above.

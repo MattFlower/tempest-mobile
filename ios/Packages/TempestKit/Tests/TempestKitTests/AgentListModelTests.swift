@@ -291,6 +291,29 @@ struct AgentListModelTests {
         #expect(row.worktree?.hasDot == false)
     }
 
+    /// What VoiceOver reads for a row: words for everything the row draws.
+    @Test func aRowIsSpokenInWords() throws {
+        let asked = Date(timeIntervalSince1970: 10_000)
+        var waiting = Self.agent(
+            "dark mode", in: "web", status: .needsInput, placement: .noTab, since: 9_820_000)
+        waiting.needs = "permission"
+        waiting.worktreeName = "web"
+        let state = LiveState(
+            worktrees: [Self.worktree("web", repo: "web")],
+            agents: [waiting, Self.agent("tidy", in: "web", since: 1)],
+            terminals: [Self.shell("build", in: "web", status: .exited)])
+        let model = AgentListModel(state, hello: Self.current)
+        func spoken(_ id: String, _ inWorktree: Bool) throws -> String {
+            try #require(model.item(id: id)).spoken(inWorktree: inWorktree, now: asked)
+        }
+        #expect(
+            try spoken("dark mode", true)
+                == "dark mode, needs input: permission, for 3 minutes, Claude, in web, no tab open on the Mac"
+        )
+        #expect(try spoken("tidy", false) == "tidy, idle, Claude")
+        #expect(try spoken("build", false) == "build, exited, Shell")
+    }
+
     /// A daemon that offers no event stream: the agent list alone, polled.
     @Test func agentsAloneStillMakeAList() {
         var state = LiveState()

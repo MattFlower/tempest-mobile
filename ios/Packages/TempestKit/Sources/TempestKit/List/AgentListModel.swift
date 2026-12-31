@@ -1,3 +1,5 @@
+import Foundation
+
 /// The phone's agent list, worked out from what the event stream says the
 /// Mac has now. No SwiftUI: the views only draw it.
 ///
@@ -123,6 +125,15 @@ public struct AgentListModel: Sendable, Equatable {
 
     public func item(id: String) -> ListItem? {
         allItems.first { $0.id == id }
+    }
+
+    /// The agents and terminals the list shows, top to bottom, once each:
+    /// "Needs you" repeats some, and those of hidden worktrees are folded.
+    public var shownItems: [ListItem] {
+        let rows =
+            repos.flatMap(\.worktrees)
+            + hosts.flatMap { $0.folders + $0.repos.flatMap(\.worktrees) } + elsewhere
+        return rows.flatMap(\.items)
     }
 
     /// Within a worktree: in the order they started, as tabs open, oldest
@@ -316,6 +327,35 @@ public struct ListItem: Sendable, Equatable, Identifiable {
             return "Exited"
         case .unknown: return "Unknown status"
         }
+    }
+
+    /// The whole row for VoiceOver, most telling first: "Dark mode, needs
+    /// input: permission, for 3 minutes, Claude, in weather-app". `now` is
+    /// when it is read out.
+    public func spoken(inWorktree: Bool, now: Date) -> String {
+        var status = statusText.lowercased()
+        if self.status == .needsInput, let needs, !needs.isEmpty { status += ": \(needs)" }
+        var parts = [label, status]
+        if let statusSince, self.status != .idle {
+            let seconds = Int(max(0, now.timeIntervalSince1970 - Double(statusSince) / 1000))
+            func count(_ number: Int, _ unit: String) -> String {
+                "for \(number) \(unit)\(number == 1 ? "" : "s")"
+            }
+            switch seconds {
+            case ..<60: parts.append("just now")
+            case ..<3600: parts.append(count(seconds / 60, "minute"))
+            case ..<86400: parts.append(count(seconds / 3600, "hour"))
+            default: parts.append(count(seconds / 86400, "day"))
+            }
+        }
+        parts.append(kindText)
+        if inWorktree { parts.append("in \(worktreeText)") }
+        switch background {
+        case .noTab: parts.append("no tab open on the Mac")
+        case .orphaned: parts.append("orphaned")
+        default: break
+        }
+        return parts.joined(separator: ", ")
     }
 
     /// What it is, in words: the agent's name, or the terminal's kind.

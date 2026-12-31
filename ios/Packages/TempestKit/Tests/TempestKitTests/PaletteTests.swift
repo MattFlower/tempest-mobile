@@ -23,6 +23,18 @@ struct PaletteTests {
         #expect(PaletteColor.contrast(P.onBlue.light, P.blue.light) >= 4.5)
     }
 
+    @Test func whatAnAgentWroteReadsOnItsTint() {
+        for (ink, ground) in [
+            (P.text, P.addedFill), (P.text, P.removedFill), (P.text, P.markedFill),
+            (P.subtext1, P.addedFill), (P.subtext1, P.removedFill), (P.link, P.markedFill),
+            (P.added, P.addedFill), (P.removed, P.removedFill), (P.added, P.base),
+            (P.removed, P.base),
+        ] {
+            #expect(PaletteColor.contrast(ink.dark, ground.dark) >= 4.5)
+            #expect(PaletteColor.contrast(ink.light, ground.light) >= 4.5)
+        }
+    }
+
     @Test func theDotsThatMatterStandOut() {
         // Symbols want 3. The grey dot of an idle agent is quieter on
         // purpose, and its row says "Idle".

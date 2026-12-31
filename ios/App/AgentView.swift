@@ -98,7 +98,7 @@ struct AgentView: View {
         case .live, .stale, .gone:
             ScreenTextView(
                 note: historyNote(model), above: model.above, screen: model.screenText,
-                wraps: wraps
+                columns: Int(model.shown?.columns ?? 80), wraps: wraps
             )
             .opacity(model.reading == .live ? 1 : 0.55)
         }

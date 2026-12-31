@@ -10,6 +10,19 @@ public struct PaletteColor: Sendable, Hashable {
         self.light = light
     }
 
+    /// This colour as a tint on `ground`, `strength` of it from 0 to 1.
+    func tint(on ground: PaletteColor, _ strength: Double) -> PaletteColor {
+        func mix(_ a: UInt32, _ b: UInt32) -> UInt32 {
+            [16, 8, 0].reduce(UInt32(0)) { whole, shift in
+                let part =
+                    Double((a >> shift) & 0xff) * strength + Double((b >> shift) & 0xff)
+                    * (1 - strength)
+                return whole | UInt32(part.rounded()) << shift
+            }
+        }
+        return PaletteColor(mix(dark, ground.dark), mix(light, ground.light))
+    }
+
     /// WCAG's contrast ratio between two colours, from 1 to 21. Text wants
     /// 4.5, and large text or a symbol 3.
     public static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
@@ -45,6 +58,15 @@ public enum TempestPalette {
     public static let green = PaletteColor(0x5ec85e, 0x2c9e2c)
     public static let red = PaletteColor(0xeb6f92, 0xd20f39)
     public static let yellow = PaletteColor(0xf0d399, 0xd4970b)
+
+    // What the app needs besides, made from those: behind a line of a diff
+    // and the answer Enter gives, and a diff's signs, which have to be read
+    // on that at the size of code.
+    public static let addedFill = green.tint(on: base, 0.16)
+    public static let removedFill = red.tint(on: base, 0.16)
+    public static let markedFill = blue.tint(on: base, 0.2)
+    public static let added = PaletteColor(0x5ec85e, 0x1e6e1e)
+    public static let removed = PaletteColor(0xf59ab2, 0xb00c30)
 
     /// What is written on `blue`: dark on it in the dark theme, white on it
     /// in the light, as the desktop's buttons have it.

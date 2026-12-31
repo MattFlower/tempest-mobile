@@ -13,7 +13,7 @@ down any decision it made.
   and not committed; change the spec, never the project.
 - `ios/App/`: the SwiftUI app target (screens, navigation, app lifecycle).
   `Theme.swift` has every colour and the shared pieces of layout (use them,
-  not system colours), `Lock/` the app lock's window, and
+  not system colours), `ScreenDrawing.swift` an agent's text, `Lock/` the app lock's window, and
   `HardwareKeyboard.swift` and `AppCommands.swift` the keyboard and the ⌘
   shortcuts.
   Bundle id `net.gotempest.Mobile`, "Tempest" on the home screen, iOS 26,
@@ -32,7 +32,8 @@ down any decision it made.
     `Keys/` (the phone's keys and the Keychain), `Client/`
     (`CompanionClient`, pinning, pairing, Bonjour), `List/` (the agent
     list's model), `Agent/` (the agent screen's model: reading,
-    answering, seen, and the words for each refusal), `Terminal/`
+    answering, seen, and the words for each refusal; `ScreenReader` puts a
+    terminal's lines back into paragraphs, for drawing only), `Terminal/`
     (a live terminal's model: the stream's frames, the size, who may
     type, the Ctrl latch, paste, a hardware keyboard's keys, and the
     words for each refusal), `Navigation/` (`Navigator`: what is open;

@@ -7,6 +7,7 @@ import TempestKit
 struct RootView: View {
     @Environment(AppModel.self) private var app
     @Environment(Navigator.self) private var navigator
+    @Environment(AppLock.self) private var lock
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var columns: NavigationSplitViewVisibility = .all
@@ -30,12 +31,12 @@ struct RootView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .environment(\.isInFront, scenePhase == .active)
+        .environment(\.isInFront, scenePhase == .active && !lock.isCovered)
         .sheet(item: $navigator.sheet) { sheet in
             switch sheet {
             case .pairing: PairingView()
             case .macs: MacsView()
-            case .settings: EmptyView()
+            case .settings: SettingsView(lock: lock)
             }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
@@ -90,7 +91,7 @@ struct RootView: View {
         .background(Palette.ground.ignoresSafeArea())
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Menu("Macs", systemImage: "desktopcomputer") { macMenu }
+                Menu("Macs and settings", systemImage: "desktopcomputer") { macMenu }
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -140,6 +141,9 @@ struct RootView: View {
             if !app.connections.isEmpty {
                 Button("Paired Macs…", systemImage: "list.bullet") { navigator.sheet = .macs }
             }
+        }
+        Section {
+            Button("Settings…", systemImage: "gear") { navigator.sheet = .settings }
         }
     }
 

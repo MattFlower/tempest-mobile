@@ -7,8 +7,14 @@ import TempestKit
 struct AppCommands: Commands {
     let app: AppModel
     let navigator: Navigator
+    let lock: AppLock
 
     var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…", systemImage: "gear") { navigator.sheet = .settings }
+                .keyboardShortcut(",")
+                .disabled(lock.isCovered)
+        }
         CommandMenu("Go") {
             Button("Next That Needs You", systemImage: "bell.badge") {
                 inList { navigator.nextNeedingYou(in: $0, on: $1) }
@@ -34,10 +40,10 @@ struct AppCommands: Commands {
         }
     }
 
-    /// Nothing moves under a sheet, or while there is no
+    /// Nothing moves under the lock, under a sheet, or while there is no
     /// list to move in.
     private var cannotMove: Bool {
-        navigator.sheet != nil || !(app.selected?.isConnected ?? false)
+        lock.isCovered || navigator.sheet != nil || !(app.selected?.isConnected ?? false)
     }
 
     private func inList(_ move: (AgentListModel, String) -> Void) {

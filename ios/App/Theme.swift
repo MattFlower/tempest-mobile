@@ -173,7 +173,7 @@ extension EmptyState where Actions == EmptyView {
 
 extension EnvironmentValues {
     /// Whether what the app shows is really in front of the user: the app
-    /// is active. Only then is an agent
+    /// is active, and the lock does not cover it. Only then is an agent
     /// read or a terminal watched, and only then can a turn count as seen.
     @Entry var isInFront = true
 }

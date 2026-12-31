@@ -45,6 +45,9 @@ targets:
         NSLocalNetworkUsageDescription: >-
           Tempest connects to your Mac over your local network to show the agents
           running there and let you answer them.
+        NSFaceIDUsageDescription: >-
+          If you turn on the app lock, Tempest asks for Face ID before it shows
+          your agents and terminals.
         # One window. Two would be two readers of one agent and two typists
         # in one terminal, and the app's models know of one.
         UIApplicationSceneManifest:

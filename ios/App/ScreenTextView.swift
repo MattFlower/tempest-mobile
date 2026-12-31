@@ -13,7 +13,9 @@ struct ScreenTextView: UIViewRepresentable {
     /// A line about the history, shown above it in grey.
     var note: String?
     var above: String
+    var aboveColors: TextColors?
     var screen: String
+    var screenColors: TextColors?
     /// How wide the terminal on the Mac is.
     var columns: Int
     var wraps: Bool
@@ -22,7 +24,9 @@ struct ScreenTextView: UIViewRepresentable {
 
     func updateUIView(_ view: ScreenScrollView, context: Context) {
         view.show(
-            .init(note: note, above: above, screen: screen, columns: columns, wraps: wraps))
+            .init(
+                note: note, above: above, aboveColors: aboveColors, screen: screen,
+                screenColors: screenColors, columns: columns, wraps: wraps))
     }
 }
 
@@ -30,7 +34,9 @@ final class ScreenScrollView: UIScrollView, UIScrollViewDelegate {
     struct Content: Equatable {
         var note: String?
         var above: String
+        var aboveColors: TextColors?
         var screen: String
+        var screenColors: TextColors?
         var columns: Int
         var wraps: Bool
     }
@@ -78,37 +84,15 @@ final class ScreenScrollView: UIScrollView, UIScrollViewDelegate {
             view.history = nil
             view.redraw()
         }
-        // What is behind the text is drawn by hand.
+        // What is behind the text is drawn by hand, and the agent's colours
+        // are made to stand out from it.
         registerForTraitChanges([UITraitAccessibilityContrast.self]) {
             (view: ScreenScrollView, _) in
+            view.history = nil
             view.redraw()
         }
         overrideUserInterfaceStyle = .dark
         backgroundColor = UIColor(TempestPalette.base)
-    }
-
-    /// Symbols a terminal draws as plain glyphs (⏺, ✔, ▶) would come out as
-    /// colour emoji here. The text variation selector after each asks for
-    /// the glyph, as the Mac shows it.
-    static func asText(_ string: String) -> String {
-        var out = String.UnicodeScalarView()
-        var previous: Unicode.Scalar?
-        for scalar in string.unicodeScalars {
-            if let last = previous, scalar.value != 0xFE0F, scalar.value != 0xFE0E,
-                scalar.value != 0x200D, last.value > 0xFF, last.properties.isEmoji,
-                !last.properties.isEmojiPresentation
-            {
-                out.append("\u{FE0E}")
-            }
-            out.append(scalar)
-            previous = scalar
-        }
-        if let last = previous, last.value > 0xFF, last.properties.isEmoji,
-            !last.properties.isEmojiPresentation
-        {
-            out.append("\u{FE0E}")
-        }
-        return String(out)
     }
 
     @available(*, unavailable)
@@ -124,21 +108,26 @@ final class ScreenScrollView: UIScrollView, UIScrollViewDelegate {
         guard let shown else { return }
         followsEnd = isAtEnd || self.text.attributedText.length == 0
         if followsEnd { place = nil }
-        let drawing = ScreenDrawing(wraps: shown.wraps)
+        let drawing = ScreenDrawing(
+            wraps: shown.wraps, moreContrast: traitCollection.accessibilityContrast == .high)
         var above = shown
         above.screen = ""
+        above.screenColors = nil
         if history?.of != above {
             var reader = ScreenReader(columns: shown.columns)
             let text = NSMutableAttributedString()
             if let note = shown.note { text.append(drawing.note(note)) }
-            if !shown.above.isEmpty { text.append(drawing.text(reader.read(shown.above))) }
+            if !shown.above.isEmpty {
+                text.append(
+                    drawing.text(reader.read(shown.above), colors: shown.aboveColors))
+            }
             history = (above, text, reader)
         }
         let content = NSMutableAttributedString()
         if let history {
             content.append(history.text)
             var reader = history.reader
-            content.append(drawing.text(reader.read(shown.screen)))
+            content.append(drawing.text(reader.read(shown.screen), colors: shown.screenColors))
         }
 
         // Setting the text drops the selection; put it back where it was,

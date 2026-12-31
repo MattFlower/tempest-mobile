@@ -104,7 +104,8 @@ struct AgentView: View {
             EmptyState("Not read yet", systemImage: "wifi.slash", message: why)
         case .live, .stale, .gone:
             ScreenTextView(
-                note: historyNote(model), above: model.above, screen: model.screenText,
+                note: historyNote(model), above: model.above, aboveColors: model.aboveColors,
+                screen: model.screenText, screenColors: model.screenColors,
                 columns: Int(model.shown?.columns ?? 80), wraps: wraps
             )
             .opacity(model.reading == .live ? 1 : 0.55)

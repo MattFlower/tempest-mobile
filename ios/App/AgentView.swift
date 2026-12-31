@@ -28,9 +28,17 @@ struct AgentView: View {
                     .background(Palette.noticeFill)
             }
             content(model)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Its own room and no more: beside it, on a folded iPhone
+                // Duo, are the clock and the buttons.
+                .background(Palette.base, ignoresSafeAreaEdges: [])
+                // Dark in both themes, as Tempest's terminals are: an agent
+                // chooses its colours for that.
+                .environment(\.colorScheme, .dark)
         }
         .foregroundStyle(Palette.text)
-        .background(Palette.base)
+        // Under the keyboard's round corners too.
+        .background { Palette.bar.ignoresSafeArea() }
         .safeAreaInset(edge: .bottom, spacing: 0) { AnswerBar(model: model) }
         .navigationTitle(item?.label ?? "Agent")
         .navigationBarTitleDisplayMode(.inline)
@@ -89,7 +97,6 @@ struct AgentView: View {
         case .loading:
             ProgressView("Reading the screen…")
                 .foregroundStyle(Palette.subtext)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .gone(let why) where model.shown == nil:
             EmptyState(
                 "Can't be read", systemImage: "questionmark.square.dashed", message: why)

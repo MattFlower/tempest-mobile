@@ -79,10 +79,11 @@ final class ScreenScrollView: UIScrollView, UIScrollViewDelegate {
             view.redraw()
         }
         // What is behind the text is drawn by hand.
-        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self])
-        { (view: ScreenScrollView, _) in
+        registerForTraitChanges([UITraitAccessibilityContrast.self]) {
+            (view: ScreenScrollView, _) in
             view.redraw()
         }
+        overrideUserInterfaceStyle = .dark
         backgroundColor = UIColor(TempestPalette.base)
     }
 

@@ -992,9 +992,15 @@ Decisions made in session 12:
 - **All of it is in Menlo,** the user's choice over the system's font for
   words: Tempest's terminals and theirs use Meslo, which is Menlo with
   other line spacing. The app's own words and keys are in the system's font.
-- **An agent's own colours are not there,** because `/screen` sends plain
-  text. If that is ever wanted, the daemon would send the runs of colour
-  and weight beside the text, as a new optional field.
+- **An agent's own colours are not there yet,** because `/screen` sends
+  plain text. The user wants them, always sent: tempest3's branch
+  `companion-screen-colors` (begun 2026-12-31) adds them beside the text as
+  a new optional field. Drawing them here comes after it.
+- **An agent's text is dark in both themes,** as a live terminal is (the
+  user's choice, over a switch). Agents pick exact colours for Tempest's
+  terminals, which are always dark, and on a light ground some could not be
+  read. Only the text's own room is dark: the bars follow the system, and
+  so does the strip beside it where a folded iPhone Duo has its clock.
 - **Keys** are round caps 32 points tall, in the system's font, like the
   other buttons on iOS 26. What a finger can hit is still 44. The user
   tried them on the phone, in case they were too small, and kept them.

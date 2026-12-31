@@ -33,6 +33,9 @@ struct TerminalEmulatorView: UIViewRepresentable {
     var fitsWidth: Bool
     /// A hardware keyboard is attached: no bar of keys, and the terminal
     /// takes the keyboard's focus by itself.
+    var hasKeyboard: Bool
+    /// Nothing covers it: no sheet, no lock, no app switcher.
+    var isInFront: Bool
 
     func makeUIView(context: Context) -> TerminalHostView {
         let host = TerminalHostView(model: model)
@@ -45,10 +48,11 @@ struct TerminalEmulatorView: UIViewRepresentable {
         host.fitsWidth = fitsWidth
         // Read here so that a change draws again: who may type, and Ctrl.
         host.typingChanged(
-            model.typing, ctrl: model.ctrl)
+            model.typing, ctrl: model.ctrl, hasKeyboard: hasKeyboard, isInFront: isInFront)
     }
 
     static func dismantleUIView(_ host: TerminalHostView, coordinator: ()) {
+        host.stopRepeating()
         host.model.onDraw = nil
     }
 }
@@ -56,6 +60,8 @@ struct TerminalEmulatorView: UIViewRepresentable {
 /// SwiftTerm's view as a mirror of a terminal that lives on the Mac.
 final class MirrorTerminalView: SwiftTerm.TerminalView {
     var onPaste: (() -> Void)?
+    /// A key of a hardware keyboard. True when it was dealt with.
+    var onKey: ((HardwareKey, UIPress) -> Bool)?
     /// What VoiceOver is told of the terminal, asked when it asks.
     var spokenLine: (() -> String)?
     var onActivate: (() -> Bool)?
@@ -67,6 +73,35 @@ final class MirrorTerminalView: SwiftTerm.TerminalView {
         let resigned = super.resignFirstResponder()
         if had, resigned { lostFocus = .now }
         return resigned
+    }
+
+    /// Keys with a meaning of their own are read here, so that they send
+    /// what the desktop's do (SwiftTerm's own reading of some differs:
+    /// Shift-Enter would send a plain Enter, and so send a message half
+    /// written). Text goes on to the text system.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        // While a character is being composed its keys belong to that.
+        guard markedTextRange == nil else {
+            super.pressesBegan(presses, with: event)
+            return
+        }
+        var text: Set<UIPress> = []
+        var shortcuts: Set<UIPress> = []
+        for press in presses {
+            guard let pressed = press.key, let key = HardwareKey(pressed) else {
+                text.insert(press)
+                continue
+            }
+            if onKey?(key, press) == true { continue }
+            // Past SwiftTerm, which would type some of them.
+            if key.modifiers.contains(.command) {
+                shortcuts.insert(press)
+            } else {
+                text.insert(press)
+            }
+        }
+        if !text.isEmpty { super.pressesBegan(text, with: event) }
+        if !shortcuts.isEmpty { next?.pressesBegan(shortcuts, with: event) }
     }
 
     // VoiceOver: one element, which says where the cursor is and is read a
@@ -103,6 +138,8 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, TerminalViewDelegate
     private let keyboardEdge = UIView()
     private var size = TerminalSize(columns: 80, rows: 24)
     private var takesKeys = false
+    private var hasKeyboard = false
+    private var wantsFocus = false
     private var laidOutWidth: CGFloat = 0
     /// What the user last had at the top left, on the terminal unzoomed.
     /// Kept apart from the scroll view's own offset, which an unfolded
@@ -115,6 +152,8 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, TerminalViewDelegate
     /// The next time the cursor is followed, its column is too: the user
     /// typed, and should see what.
     private var followsColumn = false
+    /// Presses a key that is held down again and again.
+    private var repeating: (press: UIPress, timer: Timer)?
     /// Whether the view keeps the cursor in sight as output arrives. The
     /// user panning away turns it off; the cursor coming back in sight, or
     /// a key, turns it on.
@@ -159,6 +198,7 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, TerminalViewDelegate
         terminal.minimumContrastRatio = 3
         terminal.changeScrollback(2000)
         terminal.onPaste = { [weak self] in self?.pasteFromClipboard() }
+        terminal.onKey = { [weak self] key, press in self?.pressed(key, press) ?? false }
         terminal.accessibilityLabel = "Terminal"
         terminal.spokenLine = { [weak self] in self?.cursorLine ?? "" }
         terminal.onActivate = { [weak self] in
@@ -183,6 +223,8 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, TerminalViewDelegate
         scroll.showsHorizontalScrollIndicator = true
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.keyboardDismissMode = .none
+        // Arrows and Space are the terminal's.
+        scroll.allowsKeyboardScrolling = false
         scroll.addSubview(canvas)
         canvas.addSubview(terminal)
         addSubview(scroll)
@@ -402,18 +444,32 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, TerminalViewDelegate
     // MARK: Typing
 
     func typingChanged(
-        _ typing: TerminalStreamModel.Typing, ctrl: Bool
+        _ typing: TerminalStreamModel.Typing, ctrl: Bool, hasKeyboard: Bool, isInFront: Bool
     ) {
         bar.ctrl = ctrl
-        if typing.takesKeys != takesKeys {
+        if typing.takesKeys != takesKeys || hasKeyboard != self.hasKeyboard {
             takesKeys = typing.takesKeys
+            self.hasKeyboard = hasKeyboard
             // Watch-only still takes focus, for selecting and copying, with
             // no keyboard under it.
             terminal.inputView = takesKeys ? nil : noKeyboard
-            terminal.inputAccessoryView = takesKeys ? bar : nil
+            // The bar is for the keys a hardware keyboard has.
+            terminal.inputAccessoryView = takesKeys && !hasKeyboard ? bar : nil
             terminal.accessibilityHint = takesKeys ? "Double-tap to type." : nil
             if terminal.isFirstResponder { terminal.reloadInputViews() }
         }
+        if !takesKeys || !isInFront { stopRepeating() }
+        let wants = takesKeys && hasKeyboard && isInFront
+        guard wants != wantsFocus else { return }
+        wantsFocus = wants
+        // With a keyboard on the desk, an open terminal is typed into
+        // without touching it first. Not while SwiftUI is still drawing.
+        if wants { DispatchQueue.main.async { [weak self] in self?.takeFocus() } }
+    }
+
+    private func takeFocus() {
+        guard wantsFocus, window != nil, !terminal.isFirstResponder else { return }
+        _ = terminal.becomeFirstResponder()
     }
 
     /// Folding or unfolding the phone moves this view from one column to
@@ -422,12 +478,13 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, TerminalViewDelegate
     /// asked for again.
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        guard window != nil else { return }
+        guard window != nil else { return stopRepeating() }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.window != nil else { return }
             if let lost = self.terminal.lostFocus, .now - lost < .seconds(1) {
                 _ = self.terminal.becomeFirstResponder()
             }
+            self.takeFocus()
         }
     }
 
@@ -438,6 +495,7 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, TerminalViewDelegate
     }
 
     func hideKeyboard() {
+        stopRepeating()
         _ = terminal.resignFirstResponder()
         // Put away on purpose.
         terminal.lostFocus = nil
@@ -480,12 +538,86 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, TerminalViewDelegate
         model.paste(text, bracketed: terminal.terminalStateSnapshot().bracketedPasteMode)
     }
 
+    /// What the terminal's program wants of the keys.
+    private var keyMode: HardwareKey.Mode {
+        // No rows are asked for: only the modes.
+        let state = terminal.terminalContentSnapshot(region: .rows(0..<0))?.inputState
+        return HardwareKey.Mode(
+            applicationCursor: state?.applicationCursor ?? false,
+            disambiguate: state?.keyboardEnhancementFlags.contains(.disambiguate) ?? false)
+    }
+
+    /// A key of a hardware keyboard. False for one that is not the
+    /// terminal's: text, or one of the app's shortcuts.
+    private func pressed(_ key: HardwareKey, _ press: UIPress) -> Bool {
+        stopRepeating()
+        let act: @MainActor (TerminalHostView) -> Void
+        switch key.meaning(in: keyMode) {
+        case .leave: return false
+        case .type(let bytes): act = { $0.typed(bytes) }
+        case .scroll(let where_): act = { $0.scroll(where_) }
+        }
+        act(self)
+        if key.repeats {
+            // Until the press says that it is over. SwiftTerm's own
+            // `pressesEnded` can't be overridden, and does not hand the
+            // event on to the views above.
+            let timer = Timer(fire: .now + 0.4, interval: 0.05, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    switch self?.repeating?.press.phase {
+                    case .began, .changed, .stationary: self.map(act)
+                    default: self?.stopRepeating()
+                    }
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            repeating = (press, timer)
+        }
+        return true
+    }
+
+    func stopRepeating() {
+        repeating?.timer.invalidate()
+        repeating = nil
+    }
+
     /// What the user typed, on its way to the model, which decides whether
     /// it goes any further.
     private func typed(_ bytes: Data) {
         followsCursor = true
         followsColumn = true
         model.type(bytes)
+    }
+
+    /// Read what is above. A terminal taller than the room it has is
+    /// panned first, and then scrolled through its history.
+    private func scroll(_ where_: HardwareKey.Scroll) {
+        let bottom = max(0, scroll.contentSize.height - scroll.bounds.height)
+        let page = scroll.bounds.height * 0.9
+        let y = scroll.contentOffset.y
+        let rows = max(1, terminal.terminalDimensions.rows - 1)
+        switch where_ {
+        case .pageUp:
+            if y > 0 {
+                scroll.contentOffset.y = max(0, y - page)
+            } else {
+                terminal.scrollUp(lines: rows)
+            }
+        case .pageDown:
+            if terminal.canScroll, terminal.scrollPosition < 1 {
+                terminal.scrollDown(lines: rows)
+            } else {
+                scroll.contentOffset.y = min(bottom, y + page)
+            }
+        case .top:
+            terminal.scroll(toPosition: 0)
+            scroll.contentOffset.y = 0
+        case .bottom:
+            terminal.scroll(toPosition: 1)
+            scroll.contentOffset.y = bottom
+        }
+        followsCursor = cursorInSight
+        placeChosen()
     }
 
     private func pressed(_ key: TerminalKeyBar.Key) {

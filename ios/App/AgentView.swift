@@ -462,6 +462,7 @@ private struct ReplyBox: View {
                     .contentShape(Rectangle())
                 }
                 .disabled(!model.canSend)
+                .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel("Send")
             }
             if slow {

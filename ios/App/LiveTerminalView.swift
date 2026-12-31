@@ -54,7 +54,7 @@ struct LiveTerminalView: View {
         .navigationTitle(item?.label ?? "Terminal")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if model.typing.takesKeys {
+            if model.typing.takesKeys, !HardwareKeyboard.shared.isAttached {
                 Button("Keyboard", systemImage: "keyboard") { controller.showKeyboard() }
             }
             Menu("More", systemImage: "ellipsis.circle") {
@@ -104,6 +104,10 @@ struct LiveTerminalView: View {
         .onChange(of: isInFront, initial: true) { _, inFront in
             model.setForeground(inFront)
         }
+        // The bar went away with its lit Ctrl: don't hold it unseen.
+        .onChange(of: HardwareKeyboard.shared.isAttached) { _, attached in
+            if attached, model.ctrl { model.toggleCtrl() }
+        }
         .onChange(of: banner?.text) { _, text in if let text { say(text) } }
         .onChange(of: model.notice) { _, notice in
             if let notice { say("\(notice.title). \(notice.detail)") }
@@ -129,7 +133,9 @@ struct LiveTerminalView: View {
     private var terminal: some View {
         ZStack {
             TerminalEmulatorView(
-                model: model, controller: controller, fitsWidth: fitsWidth
+                model: model, controller: controller, fitsWidth: fitsWidth,
+                hasKeyboard: HardwareKeyboard.shared.isAttached,
+                isInFront: isInFront && navigator.sheet == nil
             )
             .opacity(model.hasScreen ? (model.phase == .live ? 1 : 0.5) : 0)
             .accessibilityHidden(!model.hasScreen)

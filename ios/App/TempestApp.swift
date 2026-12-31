@@ -22,5 +22,6 @@ struct TempestApp: App {
                 .environment(navigator)
                 .tint(Palette.blue)
         }
+        .commands { AppCommands(app: app, navigator: navigator) }
     }
 }

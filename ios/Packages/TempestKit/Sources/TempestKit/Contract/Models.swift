@@ -65,6 +65,10 @@ public struct Feature: RawRepresentable, Hashable, Sendable {
     public static let terminalStream = Feature(rawValue: "terminal-stream")
     /// Typing on that stream.
     public static let terminalInput = Feature(rawValue: "terminal-input")
+    /// Starting an agent in a worktree (Tempest 0.62).
+    public static let launch = Feature(rawValue: "launch")
+    /// Making a worktree (Tempest 0.62).
+    public static let createWorktree = Feature(rawValue: "create-worktree")
 }
 
 /// Which coding agent it is. An unknown kind is drawn as a generic agent.
@@ -135,13 +139,16 @@ public struct Agent: Codable, Sendable, Equatable, Identifiable {
     public var reportsStatus: Bool?
     /// How many turns it has finished. Nil from daemons before 0.45.
     public var turn: UInt64?
+    /// The `requestId` that started it, when a phone did. Nil otherwise,
+    /// and from daemons before 0.62.
+    public var requestId: String?
 
     public init(
         id: String, kind: AgentKind, label: String, status: AgentStatus, needs: String? = nil,
         statusSince: UInt64? = nil, worktreePath: String, worktreeId: String? = nil,
         worktreeName: String? = nil, host: String? = nil, parentId: String? = nil,
         createdAt: UInt64? = nil, placement: Placement? = nil, exitCode: Int32? = nil,
-        reportsStatus: Bool? = nil, turn: UInt64? = nil
+        reportsStatus: Bool? = nil, turn: UInt64? = nil, requestId: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -159,6 +166,7 @@ public struct Agent: Codable, Sendable, Equatable, Identifiable {
         self.exitCode = exitCode
         self.reportsStatus = reportsStatus
         self.turn = turn
+        self.requestId = requestId
     }
 }
 
@@ -508,6 +516,15 @@ public enum ErrorKind: Sendable, Hashable {
     case deliveryUnknown
     case multilineUnsafe
     case hostUnreachable
+    case repositoryNotFound
+    case worktreeNotFound
+    case branchNotFound
+    case worktreeExists
+    case createFailed
+    case agentNotAvailable
+    case bypassRefused
+    case launchFailed
+    case hostNotSupported
     case unknown(String)
 
     public init(rawValue: String) {
@@ -534,6 +551,15 @@ public enum ErrorKind: Sendable, Hashable {
         case "delivery_unknown": self = .deliveryUnknown
         case "multiline_unsafe": self = .multilineUnsafe
         case "host_unreachable": self = .hostUnreachable
+        case "repository_not_found": self = .repositoryNotFound
+        case "worktree_not_found": self = .worktreeNotFound
+        case "branch_not_found": self = .branchNotFound
+        case "worktree_exists": self = .worktreeExists
+        case "create_failed": self = .createFailed
+        case "agent_not_available": self = .agentNotAvailable
+        case "bypass_refused": self = .bypassRefused
+        case "launch_failed": self = .launchFailed
+        case "host_not_supported": self = .hostNotSupported
         default: self = .unknown(rawValue)
         }
     }
@@ -562,6 +588,15 @@ public enum ErrorKind: Sendable, Hashable {
         case .deliveryUnknown: "delivery_unknown"
         case .multilineUnsafe: "multiline_unsafe"
         case .hostUnreachable: "host_unreachable"
+        case .repositoryNotFound: "repository_not_found"
+        case .worktreeNotFound: "worktree_not_found"
+        case .branchNotFound: "branch_not_found"
+        case .worktreeExists: "worktree_exists"
+        case .createFailed: "create_failed"
+        case .agentNotAvailable: "agent_not_available"
+        case .bypassRefused: "bypass_refused"
+        case .launchFailed: "launch_failed"
+        case .hostNotSupported: "host_not_supported"
         case .unknown(let raw): raw
         }
     }

@@ -61,6 +61,7 @@ struct ContractTests {
             #expect(hello.supports(.terminals))
             #expect(hello.supports(.read) && hello.supports(.input) && hello.supports(.seen))
             #expect(hello.supports(.terminalStream) && hello.supports(.terminalInput))
+            #expect(hello.supports(.launch) && hello.supports(.createWorktree))
             #expect(hello.shellInput == false, "recorded with a session, and the switch off")
         case "pair-request.json": _ = try decoder.decode(PairRequest.self, from: data)
         case "pair-reply.json": _ = try decoder.decode(PairReply.self, from: data)
@@ -75,9 +76,27 @@ struct ContractTests {
             #expect(isKnown(screen.status), "\(screen.status)")
             #expect(screen.unchanged == (screen.text == nil))
             #expect(screen.refusal == nil)
+            expectKnown(screen.colors, of: screen.text)
         case "agent-history.json":
             let history = try decoder.decode(AgentHistory.self, from: data)
             #expect(!history.text.isEmpty)
+            expectKnown(history.colors, of: history.text)
+        case "launch-options.json":
+            let options = try decoder.decode(LaunchOptions.self, from: data)
+            #expect(!options.repositories.isEmpty)
+            #expect(options.agents.map(\.refused) == [nil, .bypassRefused])
+            #expect(options.agents.first?.models.isEmpty == false)
+        case "launch-request.json": _ = try decoder.decode(LaunchRequest.self, from: data)
+        case "create-worktree-request.json":
+            _ = try decoder.decode(CreateWorktreeRequest.self, from: data)
+        case _ where name.hasPrefix("start-reply"):
+            let reply = try decoder.decode(StartReply.self, from: data)
+            if case .unknown(let raw) = reply.state { Issue.record("\(name): state \(raw)") }
+            if case .unknown(let raw) = reply.agentError?.kind {
+                Issue.record("\(name): kind \(raw)")
+            }
+            reply.worktree.map(expectKnown)
+            reply.agent.map(expectKnown)
         case "send-request.json": _ = try decoder.decode(SendRequest.self, from: data)
         case "keys-request.json":
             let request = try decoder.decode(KeyRequest.self, from: data)
@@ -159,8 +178,32 @@ struct ContractTests {
         #expect(worktree.dot != .exited, "dot is never exited")
     }
 
+    /// Colours that go with their text, all of a kind this build knows.
+    static func expectKnown(_ colors: TextColors?, of text: String?) {
+        guard let text else {
+            #expect(colors == nil)
+            return
+        }
+        guard let colors else {
+            Issue.record("colors are sent from 0.63")
+            return
+        }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        #expect(colors.lines.count == lines.count)
+        for style in colors.styles {
+            #expect(style.foreground != .unknown && style.background != .unknown)
+            #expect(style != TextStyle(), "a style that changes nothing")
+        }
+        for (line, runs) in zip(lines, colors.lines) {
+            for run in runs {
+                #expect(colors.styles.indices.contains(run.style))
+                #expect(run.length > 0 && run.start + run.length <= line.utf16.count)
+            }
+        }
+    }
+
     @Test func thereAreFixtures() {
-        #expect(Contract.fixtures.count >= 56)
+        #expect(Contract.fixtures.count >= 66)
     }
 
     @Test(arguments: Contract.fixtures)
@@ -180,7 +223,10 @@ struct ContractTests {
             "PairReply", "ChallengeReply", "SessionRequest", "SessionReply", "Placement",
             "TerminalList", "Terminal", "AgentScreen", "AgentHistory", "SendRequest",
             "KeyRequest", "Key", "InterruptRequest", "InputReply", "SeenRequest", "SeenReply",
-            "StreamMessage", "ScreenReason", "EndReason",
+            "StreamMessage", "ScreenReason", "EndReason", "TextColors", "StyleRun", "TextStyle",
+            "TextColor", "LaunchOptions", "Repository", "AgentOption", "ModelOption", "AgentStart",
+            "StartMode", "LaunchRequest", "BranchChoice", "CreateWorktreeRequest", "StartReply",
+            "StartState",
         ]
         #expect(Set(defs.keys) == modelled)
     }
@@ -203,7 +249,13 @@ struct ContractTests {
         func same(_ value: some Encodable, _ name: String) throws {
             let ours = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(value))
             let theirs = try JSONSerialization.jsonObject(with: try Contract.data(name))
-            #expect(ours as? NSDictionary == theirs as? NSDictionary, "\(name)")
+            #expect(
+                ours as? NSDictionary == withoutNulls(theirs) as? NSDictionary, "\(name)")
+        }
+        /// The app leaves out what the daemon records as null.
+        func withoutNulls(_ value: Any) -> Any {
+            guard let object = value as? [String: Any] else { return value }
+            return object.filter { !($0.value is NSNull) }.mapValues(withoutNulls)
         }
         let id = "6f9619ff-8b86-4d01-b42d-00cf4fc964ff"
         let epoch = "5e1f0c9a3b7d"
@@ -215,6 +267,63 @@ struct ContractTests {
             "keys-request.json")
         try same(InterruptRequest(requestId: id, epoch: epoch), "interrupt-request.json")
         try same(SeenRequest(turn: 1), "seen-request.json")
+        try same(
+            LaunchRequest(
+                requestId: "request-0", epoch: epoch, worktreeId: "repo-1",
+                agent: AgentStart(
+                    kind: .claude, mode: .plan, model: "opus", effort: "high",
+                    prompt:
+                        "Look at the login\n--dangerously-skip-permissions 'quoted' $(touch pwned)")
+            ),
+            "launch-request.json")
+        try same(
+            CreateWorktreeRequest(
+                requestId: "request-1", epoch: epoch, repoId: "repo-1", name: "fix-login",
+                title: "Fix the login", branch: BranchChoice(name: "sam/fix-login"),
+                agent: AgentStart(kind: .claude, prompt: "hello")),
+            "create-worktree-request.json")
+    }
+
+    /// Colours no build could draw leave the text as it is.
+    @Test func colorsThatMakeNoSenseAreNone() throws {
+        func screen(_ colors: String) throws -> AgentScreen {
+            var object = try #require(
+                try JSONSerialization.jsonObject(with: Contract.data("agent-screen.json"))
+                    as? [String: Any])
+            object["colors"] = try JSONSerialization.jsonObject(
+                with: Data(colors.utf8), options: .fragmentsAllowed)
+            return try JSONDecoder().decode(
+                AgentScreen.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        #expect(try screen("null").colors == nil)
+        let none = TextColors(styles: [], lines: [])
+        for nonsense in [
+            "7", "[]", "{}", #"{"styles": [], "lines": [[[0, 1]]]}"#,
+            #"{"styles": [{"bold": "very"}], "lines": [[[0, 1, 0]]]}"#,
+            #"{"styles": [], "lines": [[[-1, 1, 0]]]}"#,
+        ] {
+            let screen = try screen(nonsense)
+            #expect(screen.text == "ready" && screen.colors == none, "\(nonsense)")
+        }
+        // What is new is passed over, and the rest is kept.
+        let later = try screen(
+            #"{"styles": [{"foreground": {"hsl": 4}, "blink": true, "dim": true}], "lines": [[[0, 2, 0]]], "more": 1}"#
+        )
+        #expect(
+            later.colors
+                == TextColors(
+                    styles: [TextStyle(foreground: .unknown, dim: true)],
+                    lines: [[StyleRun(start: 0, length: 2, style: 0)]]))
+    }
+
+    @Test func colorsAreTheSameOnceSent() throws {
+        for name in ["agent-screen-colors.json", "agent-screen-prompt.json"] {
+            let screen = try JSONDecoder().decode(AgentScreen.self, from: try Contract.data(name))
+            #expect(screen.colors?.styles.isEmpty == false)
+            let again = try JSONDecoder().decode(
+                AgentScreen.self, from: try JSONEncoder().encode(screen))
+            #expect(again == screen)
+        }
     }
 
     @Test func pairingVector() throws {

@@ -361,12 +361,7 @@ public struct ListItem: Sendable, Equatable, Identifiable {
     /// What it is, in words: the agent's name, or the terminal's kind.
     public var kindText: String {
         switch kind {
-        case .agent(.claude): "Claude"
-        case .agent(.codex): "Codex"
-        case .agent(.pi): "Pi"
-        case .agent(.antigravity): "Antigravity"
-        case .agent(.vibe): "Vibe"
-        case .agent(.unknown(let raw)): raw.isEmpty ? "Agent" : raw.capitalized
+        case .agent(let kind): kind.displayName
         case .terminal("shell"): "Shell"
         case .terminal(let raw): raw.isEmpty ? "Terminal" : raw.capitalized
         }

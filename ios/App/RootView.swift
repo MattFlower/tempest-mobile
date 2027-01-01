@@ -37,6 +37,7 @@ struct RootView: View {
             case .pairing: PairingView()
             case .macs: MacsView()
             case .settings: SettingsView(lock: lock)
+            case .start: StartView(mac: app.selected?.id)
             }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
@@ -65,8 +66,7 @@ struct RootView: View {
         app.connections.first { $0.id == route.mac }
     }
 
-    /// The list. Its trailing toolbar is left free: session 9's "New agent"
-    /// and "New worktree" go there.
+    /// The list, with the way to start something at its trailing end.
     private var sidebar: some View {
         Group {
             if let connection = app.selected {
@@ -95,6 +95,12 @@ struct RootView: View {
             ToolbarItem(placement: .topBarLeading) {
                 Menu("Macs and settings", systemImage: "desktopcomputer") { macMenu }
             }
+            if let mac = app.selected?.id {
+                ToolbarItem(placement: StartButton.placement) { StartButton(mac: mac) }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let mac = app.selected?.id { StartCards(mac: mac) }
         }
         .safeAreaInset(edge: .bottom) {
             if let error = app.storeError {
@@ -108,6 +114,7 @@ struct RootView: View {
         if let route = navigator.opened {
             ItemView(connection: connection(of: route), route: route)
                 .id(route)
+                .safeAreaInset(edge: .top, spacing: 0) { StartEndings(mac: route.mac) }
         } else {
             EmptyState(
                 app.selected == nil ? "Tempest" : "Nothing open",

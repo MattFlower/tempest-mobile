@@ -8,8 +8,18 @@ struct AppCommands: Commands {
     let app: AppModel
     let navigator: Navigator
     let lock: AppLock
+    let starts: Starts
 
     var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Agent or Worktree…", systemImage: "plus") {
+                if let mac = app.selected?.id { starts.open(on: mac) }
+            }
+            .keyboardShortcut("n")
+            .disabled(
+                lock.isCovered || navigator.sheet != nil
+                    || app.selected.flatMap { starts.model(for: $0.id) }?.access.any != true)
+        }
         CommandGroup(replacing: .appSettings) {
             Button("Settings…", systemImage: "gear") { navigator.sheet = .settings }
                 .keyboardShortcut(",")

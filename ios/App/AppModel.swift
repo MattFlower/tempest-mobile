@@ -185,6 +185,9 @@ final class MacConnection: Identifiable {
     /// Where a terminal's stream is opened: whichever client is current.
     var terminalAPI: (any TerminalAPI)? { client }
 
+    /// Where agents and worktrees are started.
+    var startAPI: (any StartAPI)? { client }
+
     var isRunning: Bool { task != nil }
 
     /// Ask `hello` again, with a session: the Mac's "Allow typing into

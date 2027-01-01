@@ -889,7 +889,11 @@ types for it came with the contract of 0.63.0.
   unfolded without its window, so the inner screen was a resizable session of
   the same size (CLAUDE.md says how), a prompt half written while it changed
   size included.
-- **The real iPhone:** not checked yet.
+- **The real iPhone, 2027-01-01:** checked by the user on an iPhone Duo
+  against their own Tempest. What the check asked for all worked: an agent
+  in an existing worktree, a new worktree with an agent, both in the
+  desktop's sidebar without Tempest coming to the front, Claude in auto
+  mode, and the phone locked in the middle of a slow start.
 - **Left as it is:** a start that meets a dropped connection waits for the
   list's own connection to come back. On this branch that is session 5's
   retry, and session 10 makes it quick.

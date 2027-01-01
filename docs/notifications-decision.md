@@ -21,15 +21,10 @@ What decided it:
 
 ## Decided by the user, 2027-01-01
 
-1. CloudKit first: one Apple ID for both devices, no Live Activities yet, and
-   an unexplained slow spell on cellular accepted.
-2. One choice of events for all of a person's devices, not one per phone.
-3. The daemon's permanent App ID is `com.tempest.app.companion`, in lower case
-   like the launchd label it already has.
+1. CloudKit first: one Apple ID for both devices, and no Live Activities yet.
+2. One choice of events for all devices, not one per phone as in PLAN.md.
+3. The daemon's permanent App ID: `com.tempest.app.companion`, like its label.
 4. Dev builds go without notifications.
-
-PLAN.md's session 11 still describes the relay and a choice per phone, and
-needs changing to match.
 
 ## Evidence
 
@@ -116,9 +111,8 @@ the production push servers, and over weeks; how many silent withdrawals a day
 Apple allows; CloudKit's write limits, which are unpublished
 ([errors say when to retry](https://developer.apple.com/documentation/technotes/tn3162-understanding-cloudkit-throttles)).
 
-**So session 11 should record when the daemon sends each notification and when
-it reaches the phone.** A late one can then be explained from ordinary use.
-Nothing is lost meanwhile: the app reads its list from the Mac, not from pushes.
+**So session 11 should record when each notification is sent and when it
+arrives**, to explain a late one. The app's list never depends on them.
 
 ## If it is the relay (prices on 2026-12-30)
 

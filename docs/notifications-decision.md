@@ -19,13 +19,17 @@ What decided it:
    unknown.** Later, side by side, a relay's kind of push did no better.
 3. Apple sees no content, because we encrypt it first.
 
-## What you must decide
+## Decided by the user, 2027-01-01
 
-1. CloudKit first, accepting one Apple ID for both devices, no Live
-   Activities yet, and an unexplained slow spell on cellular?
-2. One choice of events for all your devices, instead of one per phone?
-3. The daemon's permanent App ID. I suggest `com.tempest.app.companion`.
-4. May dev builds go without notifications?
+1. CloudKit first: one Apple ID for both devices, no Live Activities yet, and
+   an unexplained slow spell on cellular accepted.
+2. One choice of events for all of a person's devices, not one per phone.
+3. The daemon's permanent App ID is `com.tempest.app.companion`, in lower case
+   like the launchd label it already has.
+4. Dev builds go without notifications.
+
+PLAN.md's session 11 still describes the relay and a choice per phone, and
+needs changing to match.
 
 ## Evidence
 

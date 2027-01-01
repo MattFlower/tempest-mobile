@@ -13,7 +13,8 @@ down any decision it made.
   and not committed; change the spec, never the project.
 - `ios/App/`: the SwiftUI app target (screens, navigation, app lifecycle).
   `Theme.swift` has every colour and the shared pieces of layout (use them,
-  not system colours), `ScreenDrawing.swift` an agent's text, `Lock/` the app lock's window, and
+  not system colours), `ScreenDrawing.swift` an agent's text, `Start/` the
+  form for a new agent or worktree and the cards under the list, `Lock/` the app lock's window, and
   `HardwareKeyboard.swift` and `AppCommands.swift` the keyboard and the ⌘
   shortcuts.
   Bundle id `net.gotempest.Mobile`, "Tempest" on the home screen, iOS 26,
@@ -38,8 +39,12 @@ down any decision it made.
     is what a text view would draw wrongly), `Terminal/`
     (a live terminal's model: the stream's frames, the size, who may
     type, the Ctrl latch, paste, a hardware keyboard's keys, and the
-    words for each refusal), `Navigation/` (`Navigator`: what is open;
-    `open(agent:on:live:)` opens an agent from anywhere), `Look/` (the
+    words for each refusal), `Start/` (starting agents and worktrees:
+    `StartModel` has the form, what is under way and the never-twice
+    rules, `StartNotice` the words for how one ended, `StartStore` what is
+    kept on the phone), `Navigation/` (`Navigator`: what is open;
+    `open(agent:on:live:)` opens an agent from anywhere and
+    `reveal(worktree:on:)` shows a worktree in the list), `Look/` (the
     desktop's palettes) and `Lock/` (when the app lock asks). The
     stream's socket is `Client/TerminalStream.swift`.
 - `.swift-format`: formatting rules for all Swift here.
@@ -151,8 +156,25 @@ opens as one; `-TempestOpenLive YES` opens an agent's):
 `-TempestDebugSend <text>` types it (`\r` is Enter; `ctrl` holds Ctrl;
 `paste:<text>` pastes, `\n` a line break), and `-TempestMeasureEcho
 <count>` times that many keys to their echoes in a shell at its prompt
-and prints `TempestEcho: …` (the same as More → Measure key to echo). Pair only with a scratch daemon (as the
+and prints `TempestEcho: …` (the same as More → Measure key to echo). For starting work:
+`-TempestOpenStart agent|worktree` opens the form, with
+`-TempestStartIn <worktree or repository>`, `-TempestStartName <name>` and
+`-TempestStartPrompt <text>` filled in; `-TempestStartNow YES` taps Start,
+`-TempestStartPage worktree|repository|agent|model` opens that list,
+`-TempestStartEnd YES` scrolls to the end, and `-TempestNoKeyboard YES`
+leaves the keyboard down. Pair only with a scratch daemon (as the
 integration tests run one), never the real `tempest` session.
+
+An iPhone Duo Simulator needs the runtime made for it (`xcrun simctl list
+runtimes`) and starts folded. `simctl` cannot unfold it, and XCUITest's
+`XCUIDevice.hinge` is refused. To see the app at the unfolded size, and
+change it while it runs, use a resizable session:
+
+```sh
+xcrun devicectl device appResize start -d <udid> --preferred-size 669x951  # until Ctrl-C
+xcrun devicectl device appResize set -d <udid> --preferred-size 466x678    # the folded size
+xcrun simctl io <udid> screenshot --display=resizable /path/to/shot.png
+```
 
 The device does not need the Simulator app open to take a screenshot. Put
 screenshots in the session's scratch directory, not the repository. Like

@@ -63,6 +63,8 @@ final class FakeCompanion: Sendable {
         /// The turns marked seen, by agent id.
         var seen: [String: UInt64] = [:]
         var streamsOpened = 0
+        /// Starting agents and making worktrees: `FakeStarts.swift`.
+        var starts = FakeStarts()
     }
 
     /// What an input request came to: what it asked (the daemon keeps a
@@ -235,6 +237,7 @@ final class FakeCompanion: Sendable {
             let (agents, worktrees, terminals, features) = state.withLock {
                 ($0.agents, $0.worktrees, $0.terminals, $0.features)
             }
+            if let answer = startingWork(request, features: features) { return answer }
             switch (request.method, request.path) {
             case ("GET", "/v1/agents"):
                 return Self.json(AgentList(agents: agents))
@@ -259,7 +262,7 @@ final class FakeCompanion: Sendable {
         "screen_changed": 409, "epoch_changed": 409, "request_id_reused": 409,
         "delivery_unknown": 409, "multiline_unsafe": 409, "host_unreachable": 503,
         "too_busy": 503, "herdr_core_unavailable": 503, "internal": 500, "bad_request": 400,
-    ]
+    ].merging(FakeStarts.statuses) { first, _ in first }
 
     static func refusal(_ kind: String) -> (Int, Any) {
         error(statuses[kind] ?? 500, kind)

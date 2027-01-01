@@ -79,6 +79,11 @@ struct AgentListView: View {
     var body: some View {
         ScrollViewReader { proxy in
             content
+                .onChange(of: shownWorktree, initial: true) { _, id in
+                    // One just made, once it is listed.
+                    guard let id else { return }
+                    withAnimation { proxy.scrollTo(WorktreeRows.scrollID(id), anchor: .center) }
+                }
                 .onAppear {
                     // Debug builds only, for screenshots of what lies below:
                     // `-TempestScrollTo <repository or host name>`.
@@ -91,6 +96,13 @@ struct AgentListView: View {
                         }
                     #endif
                 }
+        }
+    }
+
+    /// The worktree to bring into sight, when the list has it.
+    private var shownWorktree: String? {
+        navigator.revealed.flatMap { id in
+            list.repos.contains { $0.worktrees.contains { $0.id == id } } ? id : nil
         }
     }
 
@@ -211,24 +223,33 @@ private struct RepoRows: View {
 private struct WorktreeRows: View {
     let row: WorktreeRow
     let macID: String
+    @Environment(Navigator.self) private var navigator
+
+    /// Apart from the ids of what runs in it.
+    static func scrollID(_ worktree: String) -> String { "worktree \(worktree)" }
 
     var body: some View {
         HStack(spacing: 10) {
-            StatusDotView(dot: row.dot)
-            Text(row.name).font(.headline).foregroundStyle(Palette.text)
-            if let machine = row.machine {
-                Text("\(Image(systemName: "globe")) \(machine)")
-                    .font(.caption)
-                    .foregroundStyle(Palette.subtext)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .overlay(Capsule().strokeBorder(Palette.key))
+            HStack(spacing: 10) {
+                StatusDotView(dot: row.dot)
+                Text(row.name).font(.headline).foregroundStyle(Palette.text)
+                if let machine = row.machine {
+                    Text("\(Image(systemName: "globe")) \(machine)")
+                        .font(.caption)
+                        .foregroundStyle(Palette.subtext)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .overlay(Capsule().strokeBorder(Palette.key))
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement()
+            .accessibilityLabel(spoken)
+            .accessibilityAddTraits(.isHeader)
+            StartHereButton(row: row)
         }
-        .listRowBackground(Palette.card)
-        .accessibilityElement()
-        .accessibilityLabel(spoken)
-        .accessibilityAddTraits(.isHeader)
+        .listRowBackground(navigator.revealed == row.id ? Palette.key : Palette.card)
+        .id(WorktreeRows.scrollID(row.id))
         ForEach(row.items) { item in
             ItemLink(item: item, macID: macID, showsWorktree: false)
         }

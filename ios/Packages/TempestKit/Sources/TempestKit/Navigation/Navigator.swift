@@ -37,6 +37,8 @@ public final class Navigator {
         case pairing
         case macs
         case settings
+        /// A new agent, or a new worktree.
+        case start
 
         public var id: String { rawValue }
     }
@@ -52,6 +54,9 @@ public final class Navigator {
     /// What is pushed over that: an agent's live terminal.
     public var above: [ItemRoute] = []
     public var sheet: Sheet?
+    /// A worktree the list should bring into sight and light up: one just
+    /// made, with nothing in it to open.
+    public private(set) var revealed: String?
 
     @ObservationIgnored private let knows: @MainActor (String) -> Bool
     @ObservationIgnored private let show: @MainActor (String) -> Void
@@ -87,12 +92,25 @@ public final class Navigator {
         return true
     }
 
+    /// Show a worktree in the list, by itself on a narrow screen. It need
+    /// not be in the list yet.
+    @discardableResult
+    public func reveal(worktree id: String, on mac: String) -> Bool {
+        guard knows(mac) else { return false }
+        sheet = nil
+        close()
+        revealed = id
+        show(mac)
+        return true
+    }
+
     /// The list's choice: a row was tapped, or (nil) the user went back to
     /// the list.
     public func choose(_ route: ItemRoute?) {
         guard route != opened else { return }
         opened = route
         above = []
+        revealed = nil
     }
 
     public func close() { choose(nil) }

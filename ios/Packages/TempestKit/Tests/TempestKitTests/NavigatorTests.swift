@@ -147,4 +147,16 @@ struct NavigatorTests {
         navigator.nextNeedingYou(in: AgentListModel(LiveState(), hello: nil), on: "m1")
         #expect(navigator.opened?.item == "a2", "nobody waits: stay")
     }
+
+    @Test func aWorktreeJustMadeIsShownInTheList() {
+        let navigator = Navigator(knows: { $0 == "mac" })
+        navigator.open(agent: "a", on: "mac", live: true)
+        navigator.sheet = .start
+        #expect(!navigator.reveal(worktree: "wt", on: "other") && navigator.sheet == .start)
+        #expect(navigator.reveal(worktree: "wt", on: "mac"))
+        #expect(navigator.opened == nil && navigator.sheet == nil && navigator.revealed == "wt")
+        // Until something is opened.
+        navigator.open(agent: "a", on: "mac")
+        #expect(navigator.revealed == nil)
+    }
 }

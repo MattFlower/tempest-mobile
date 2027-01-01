@@ -1,6 +1,6 @@
 // Starting work from the phone (Tempest 0.62, features `launch` and
 // `create-worktree`; docs/companion-api.md in tempest3, "Starting work").
-// Session 9's screens are built on these; nothing uses them yet.
+// `StartModel` (in `Start/`) is what asks with these.
 
 /// `GET /v1/launch-options`: what there is to start work with.
 public struct LaunchOptions: Codable, Sendable, Equatable {

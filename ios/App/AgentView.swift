@@ -39,7 +39,7 @@ struct AgentView: View {
         .foregroundStyle(Palette.text)
         // Under the keyboard's round corners too.
         .background { Palette.bar.ignoresSafeArea() }
-        .safeAreaInset(edge: .bottom, spacing: 0) { AnswerBar(model: model) }
+        .safeAreaInset(edge: .bottom, spacing: 0) { AnswerBar(model: model, item: item) }
         .navigationTitle(item?.label ?? "Agent")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -128,6 +128,10 @@ struct AgentView: View {
         switch model.history {
         case .none: nil
         case .loading: model.above.isEmpty ? "Loading earlier output…" : nil
+        // There is nothing earlier yet.
+        case .loaded(complete: false, _)
+        where connection.list.item(id: agentID)?.isStarting() == true:
+            nil
         case .loaded(complete: false, _):
             model.status == .working || model.status == .needsInput
                 ? "Earlier output can't be read while the agent is working or asking. It loads when the turn ends."
@@ -238,6 +242,7 @@ private struct AgentHeader: View {
 /// reply box. What the daemon would refuse is not offered.
 private struct AnswerBar: View {
     @Bindable var model: AgentScreenModel
+    let item: ListItem?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -257,6 +262,8 @@ private struct AnswerBar: View {
                         // the message, until they are as large as it.
                         .padding(.vertical, typeSize.isAccessibilitySize ? 0 : -5)
                     ReplyBox(model: model)
+                case .leavingShellMode where item?.isStarting() == true:
+                    quiet("The agent is starting…")
                 case .leavingShellMode:
                     quiet(
                         "The phone doesn't type into shells, and what's in this terminal is one or can't be told from one. If it is the agent's own shell mode (!), Esc or ⌫ leaves it."

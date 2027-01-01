@@ -811,18 +811,88 @@ contract is vendored from that commit. Releases have it since 0.53.0.
   - As in session 7, `input`'s `shell_input_off` does not say whether an
     agent's prompt is in `!` mode or a shell has its terminal.
 
-#### Session 9: Starting work
+#### Session 9: Starting work [both] — done 2027-01-01
 
 - Daemon: `launch` and `worktree create` through `tempest-control`; the
   repos and the agents on offer.
 - App: new agent (worktree, agent, model, effort, plan mode, prompt);
   new worktree with an agent (repo, name, branch). After launching, open
   the new agent.
-- The app has the API's types already: they came with the contract of
-  Tempest 0.63 (`Contract/StartModels.swift`). Nothing uses them yet.
 
 Done: start a worktree and an agent from the phone, and see it appear in
 the desktop sidebar.
+
+**The daemon half** is tempest3 PR #406, in Tempest since 0.62. The app's
+types for it came with the contract of 0.63.0.
+
+**The app half, as built:**
+
+- **One form, two places.** "+" in the list's toolbar (⌘N) opens it, with a
+  switch between "In a worktree" and "New worktree"; "+" on a worktree in
+  the list opens it with that worktree chosen. The keyboard is up and the
+  prompt is first, so the common case is: +, say it, Start. A new
+  worktree's name is made from its title or the prompt's first words until
+  one is typed.
+- **It begins with the last choices:** the place, the worktree and
+  repository used last (then those of the newest agents), the agent, and the
+  model and effort used last with that agent. Plan mode, "no agent" and
+  everything written are for one piece of work and are not remembered. A
+  prompt is removed from the phone once the Mac says that it started.
+- **An agent's normal start is called "Your default".** What it does is the
+  user's own setting on the Mac. Bypass is not mentioned.
+- **`StartModel` in TempestKit has all the rules** and no SwiftUI. There is
+  one for each Mac, made when the app opens, so that a start the app was
+  closed on is asked about whether the user looks for it or not.
+- **Never twice:** the request and its id are on the phone before they are
+  sent. The same id is sent again only to hear what came of it, while the
+  daemon can still know it: ten minutes after the tap, or fifty once it has
+  said `working` (it keeps ids for an hour). After that, or after
+  `epoch_changed`, or paired again, nothing is sent: the app looks for an
+  agent with the `requestId`, then for the worktree by its name. A refusal
+  ends an id, and starting again is a new one that only the user asks for.
+- **The lists are asked for, not taken from the event stream,** when looking.
+  A daemon that has just started sends a snapshot before it knows of any
+  agent, while `/agents` and `/worktrees` are refused until it does. A
+  repository's own folder is always one of its worktrees, so none at all
+  means that it has not looked yet, and the app waits up to 20 s.
+- **While it goes on** the sheet says so and offers "Leave it running".
+  After that, or with the app closed, a card under the list shows it and
+  then how it ended, until it is opened or put away. Only a start the user
+  is still waiting for takes them anywhere when it ends.
+- **`agentError`** puts the form back with the new worktree chosen and the
+  prompt as it was, so Start then is a launch there and never makes the
+  worktree again. A worktree found after a restart without its agent is
+  treated the same, and it is said that its prepare script may have been cut
+  short.
+- **`delivery_unknown`,** and any error kind this build does not know, shows
+  the list and "It may have started".
+- **What is kept is readable once the phone has been unlocked since it
+  started,** not only while it is unlocked: the answer to a start often
+  comes with the phone locked in a pocket, and the stricter protection made
+  the app lose it. It is in no backup.
+- **A new agent is "starting" for its first seconds.** Until the login shell
+  has become the agent, the daemon refuses input as it does for a shell. An
+  agent under 20 s old with no status says "The agent is starting…" in place
+  of the words about shells.
+- **Beside an open agent the list is narrow,** and iOS put "+" into a "…"
+  menu. It is pinned there from iOS 27 on, which every iPhone Duo has. CI's
+  Xcode 26 does not know that placement, so it is behind `#if compiler`.
+- **Tested against the real daemon** (0.63.0): an agent started once and its
+  trust question answered; a slow worktree with the app closed in the middle;
+  a daemon killed while it made a worktree, and restarted after it started an
+  agent; a branch that is not there; an agent that fails in a new worktree.
+  The other refusals are tested against the fake. A daemon killed during the checkout leaves no
+  worktree, since git takes it back; killed during the prepare script, it
+  leaves the worktree without its agent.
+- **Looked at in the Simulator** on an iPhone and the Duo's outer screen, in
+  both themes, at the default and the largest text. The Simulator cannot be
+  unfolded without its window, so the inner screen was a resizable session of
+  the same size (CLAUDE.md says how), a prompt half written while it changed
+  size included.
+- **The real iPhone:** not checked yet.
+- **Left as it is:** a start that meets a dropped connection waits for the
+  list's own connection to come back. On this branch that is session 5's
+  retry, and session 10 makes it quick.
 
 #### Session 10: Staying connected
 

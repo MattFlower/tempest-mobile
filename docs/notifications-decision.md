@@ -23,7 +23,7 @@ What decided it:
 
 1. CloudKit first: one Apple ID for both devices, and no Live Activities yet.
 2. One choice of events for all devices, not one per phone as first planned.
-3. The daemon's permanent App ID: `com.tempest.app.companion`, like its label.
+3. The daemon's permanent App ID: `net.gotempest.companion`.
 4. Dev builds go without notifications.
 
 ## Evidence

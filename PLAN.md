@@ -865,9 +865,11 @@ turns it into a push. This adds no port, socket or process on the Mac.
   ID profile. launchd runs it from there. Its signing identifier changes,
   so the update must register the daemon again, or launchd refuses to
   start it.
-- **Names.** The daemon's App ID is `com.tempest.app.companion`, which is
-  permanent and not registered yet: ask the user before the first step
-  that creates anything in the Apple account. The container
+- **Names.** The daemon's App ID is `net.gotempest.companion`, from the
+  domain Tempest owns, like the phone's. Its launchd label stays
+  `com.tempest.app.companion`. The App ID is permanent and not registered
+  yet: ask the user before the first step that creates anything in the
+  Apple account. The container
   `iCloud.net.gotempest.Mobile` exists and can never be deleted. Its
   production schema has one record type, `Notice`, with `sealed` (the
   encrypted text) and `thread` (a random id per agent).

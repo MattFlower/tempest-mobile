@@ -178,7 +178,7 @@ demo setup, never real agents or repositories.
      deliberate step, like upgrading a dependency.
 3. **The daemon is tempest3's one exception, and it stays narrow.** tempest3
    has no server and no socket of its own; the companion daemon (and the push
-   relay of session 11) are the only exception. A change that seems to need
+   relay, if it is ever built) are the only exception. A change that seems to need
    another port, socket or resident process on the Mac is a reason to stop
    and ask the user, not to extend the exception.
 4. **Never edit tempest3's `PLAN.md` or `AI_DOCS/`** without first writing an

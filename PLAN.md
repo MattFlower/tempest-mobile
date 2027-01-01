@@ -67,7 +67,7 @@ deliberate, and exceptions should be few. So:
   enough. Only then does it propose the exception, and it proposes it as
   narrowly as possible.
 - Once approved, the exception covers the companion daemon and the push
-  relay (session 11), and nothing else. A later feature that seems to need
+  relay (section 6), and nothing else. A later feature that seems to need
   a port, a socket or a resident process on the Mac is refused by default.
   It gets its own argued case, and it never gets folded into this one.
 
@@ -75,7 +75,8 @@ deliberate, and exceptions should be few. So:
 
 - **Crate** `crates/tempest-companion`, binary `tempest-companion`, bundled
   in `Tempest.app/Contents/MacOS` beside `tempest` and `tempest-hook`,
-  signed with them (`scripts/bundle.sh`). No GPUI dependency (tempest3
+  signed with them (`scripts/bundle.sh`). Session 11 moves it into a small
+  app of its own inside the bundle. No GPUI dependency (tempest3
   rule 3).
 - **Reuses the logic crates.** It calls `tempest-hc`, `tempest-control`
   (launch, send, reply, read, worktree create) and `tempest-core`
@@ -125,7 +126,8 @@ deliberate, and exceptions should be few. So:
   - `NWBrowser` for Bonjour.
   - VisionKit's `DataScannerViewController` for the QR code.
   - Security for the Secure Enclave key and the Keychain.
-  - `NWPathMonitor`, UserNotifications and ActivityKit.
+  - `NWPathMonitor`, UserNotifications and CloudKit. ActivityKit only if
+    the relay is built (section 6).
 - The app knows nothing about herdr-core, labels or the `tempest` command
   line. It knows the companion API.
 
@@ -836,62 +838,69 @@ the desktop sidebar.
 Done: walk out of Wi-Fi range and back, with Tailscale on, and the app
 recovers by itself.
 
-#### Session 11: Notifications [both, plus a relay]
+#### Session 11: Notifications [both]
 
-The daemon sees every status change, so it decides *when* to notify.
-That half is the daemon's job:
-- Which events notify (needs input, finished, exited), chosen per phone
-  in the app and kept by the daemon.
+**Delivery is by CloudKit** (decided 2027-01-01). The evidence, the
+measurements and what is still unknown are in
+`docs/notifications-decision.md`; read it first. A push relay comes later,
+if at all (section 6).
+
+The daemon sees every status change, so it decides *when* to notify:
+- Which events notify (needs input, finished, exited), chosen in the app
+  and kept by the daemon. **One choice for all of the user's devices**, not
+  one per phone: with CloudKit each device on an Apple ID gets what any of
+  them subscribed to.
 - Quiet hours.
 - Not notifying about an agent you are looking at on the desktop.
 - Collapsing a burst of events into one notification.
 
-The other half is delivery to a phone that is asleep, and the daemon
-cannot do that on its own. APNs accepts pushes only from someone holding
-Tempest's APNs signing key, and that key cannot ship inside Tempest.
-Anyone who pulled it out of the bundle could send pushes to every
-Tempest phone, and Apple would revoke it. So delivery is a second
-executable that holds the key and runs somewhere we host:
+Then it hands the notification to one small "deliver this" interface, with
+CloudKit behind it, so that a relay can be added beside it. The daemon
+writes a record to the user's private iCloud database, and a subscription
+turns it into a push. This adds no port, socket or process on the Mac.
 
-**`tempest-push-relay`**, a small Rust binary in the tempest3 workspace,
-sharing the daemon's types and schema.
+- **The daemon's own app.** Only an app can hold the iCloud entitlement, so
+  `tempest-companion` moves into a small nested `.app` in
+  `Tempest.app/Contents/Helpers`, with its own entitlements and Developer
+  ID profile. launchd runs it from there. Its signing identifier changes,
+  so the update must register the daemon again, or launchd refuses to
+  start it.
+- **Names.** The daemon's App ID is `net.gotempest.companion`, from the
+  domain Tempest owns, like the phone's. Its launchd label stays
+  `com.tempest.app.companion`. The App ID is permanent and not registered
+  yet: ask the user before the first step that creates anything in the
+  Apple account. The container
+  `iCloud.net.gotempest.Mobile` exists and can never be deleted. Its
+  production schema has one record type, `Notice`, with `sealed` (the
+  encrypted text) and `thread` (a random id per agent).
+- **Encryption.** The daemon seals the text ("claude in tempest-mobile
+  needs you") with the notification key, and the app's Notification
+  Service Extension (`net.gotempest.Mobile.NotificationService`) opens it.
+  `encryptedValues` cannot be used in a push. Keep the sealed text under
+  2,500 characters. One record reaches every device, so the key has to be
+  one that all the phones paired with that Mac hold: settle how it is
+  given out, and how it changes when a phone is removed.
+- **The subscription** has one fixed id for the whole Apple ID and is saved
+  once, never again at each launch: saving it again can lose
+  notifications for about a minute. `collapseIDKey` names `thread`, so an
+  agent has one notification, updated in place. A new shape of
+  subscription, like a new field, must be made in the development
+  environment and deployed before a release can use it.
+- **Dealt with on the Mac:** the daemon deletes the record, and a silent
+  push removes the notification. Apple may hold silent pushes back, so this
+  is a courtesy, not a promise.
+- **Pushes can be late or lost.** The app always reads the real state from
+  the daemon when it opens. Record when the daemon sends each notification
+  and when it reaches the phone, so that a late one can be explained: one
+  spell on cellular had delays of up to 3 minutes, and the cause is not
+  known.
+- **Say why when it cannot work:** no iCloud account on the Mac, or a phone
+  on another Apple ID. Dev builds have no notifications (decided); only a
+  build signed with the Developer ID certificate does.
 
-- **Registration.** The phone gets its APNs token and registers it with
-  the relay. The relay returns an opaque handle and a secret. The phone
-  passes both to its daemon over the paired, pinned connection. The relay
-  never learns which Mac, user or repository a handle belongs to.
-- **End-to-end encryption.** At pairing, the phone and the daemon agree a
-  notification key. The daemon encrypts the notification ("claude in
-  tempest-mobile needs you"). The relay forwards ciphertext as a
-  `mutable-content` push, and the app's Notification Service Extension
-  (`net.gotempest.Mobile.NotificationService`) decrypts it on the phone.
-  The relay sees only a handle, a size and a time.
-- **Abuse limits.** A handle can be revoked by the phone, a secret is
-  needed per handle, there is a per-handle rate limit, and the relay keeps
-  nothing beyond the handle table.
-- **Live Activities** for an agent that is working come through the same
-  relay with ActivityKit push tokens.
-
-It also needs hosting, which is the real cost. It has to be small and
-stateless apart from the handle table: one container on Fly.io, or a
-Cloudflare Worker if the relay is better written in TypeScript there.
-Pick one at the start of the session, along with who pays and how the
-APNs key is stored there.
-
-The no-hosting alternative to look at first: **CloudKit.** The daemon
-writes a record to the user's private iCloud database, and a
-subscription on the phone turns it into a push. Apple does the delivery,
-nothing is hosted, and the data stays in the user's iCloud. It works only
-if both devices use the same Apple ID, and only if a helper inside a
-Developer ID app can hold the iCloud entitlement (it may have to be a
-small helper `.app` in the bundle rather than a bare binary). It also
-cannot update Live Activities. Spend the first hour proving or refusing
-it. If it works, notifications use it, and the relay is built later, or
-never, for Live Activities.
-
-Done: the decision recorded here, and a notification arriving on a
-locked phone within a few seconds of an agent asking for input, with
-Tempest itself closed.
+Done: a notification arriving on a locked phone within a few seconds of an
+agent asking for input, with Tempest itself closed. CI cannot test
+delivery, so check it by hand.
 
 #### Session 12: Polish [tempest-mobile] — done 2026-12-31
 
@@ -1044,8 +1053,31 @@ Decisions made in session 12:
 - Read-only diffs of a worktree's changes.
 - Android: `android/`, Kotlin and Jetpack Compose, built from
   `docs/companion-api.md` and the same fixtures. Plan its sessions when
-  iOS has shipped to TestFlight. If the relay is built, it also sends
-  through FCM.
+  iOS has shipped to TestFlight. Its notifications need the relay, since
+  CloudKit does not reach it.
+- **A push relay**, when one of these is worth hosting for: Live Activities
+  for an agent that is working, Android, different events for each device,
+  or a phone and a Mac on different Apple IDs. It goes beside CloudKit,
+  behind the same interface in the daemon.
+  - APNs accepts pushes only from someone holding Tempest's APNs signing
+    key, and that key cannot ship inside Tempest. Anyone who pulled it out
+    of the bundle could send pushes to every Tempest phone, and Apple would
+    revoke it. So the relay is a second executable,
+    `tempest-push-relay`, that holds the key and runs somewhere we host.
+  - **Registration.** The phone registers its APNs token with the relay,
+    which returns an opaque handle and a secret. The phone passes both to
+    its daemon over the paired, pinned connection. The relay never learns
+    which Mac, user or repository a handle belongs to.
+  - **Encryption** as in session 11. The relay forwards ciphertext, and
+    sees only a handle, a size and a time.
+  - **Abuse limits.** A handle can be revoked by the phone, a secret is
+    needed per handle, there is a per-handle rate limit, and the relay
+    keeps nothing beyond the handle table.
+  - **Live Activities** use ActivityKit push tokens, and Android goes
+    through FCM.
+  - **Hosting** is the real cost. `docs/notifications-decision.md` compares
+    a Cloudflare Worker with Fly.io and prefers the Worker. Decide then, and
+    check the prices again, along with who pays and how the key is stored.
 
 ## Appendix A: the ssh design (the fallback if the exception is refused)
 

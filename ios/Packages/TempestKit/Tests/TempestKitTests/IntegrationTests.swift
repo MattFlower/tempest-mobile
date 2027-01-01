@@ -229,13 +229,20 @@ final class Scratch: @unchecked Sendable {
     }
 
     func start() async throws {
+        try await startCore()
+        try await startDaemon()
+    }
+
+    func startCore() async throws {
         let hc = try #require(RealDaemon.hc)
         let started = try run(hc, ["server", "start"])
         try #require(started == 0, "hc server start failed")
         hcStarted = true
         let socket = dir.appending(path: "herdr-core/\(session)/\(session).sock")
         try await until("hc's socket") { FileManager.default.fileExists(atPath: socket.path) }
+    }
 
+    func startDaemon() async throws {
         let daemon = Process()
         daemon.executableURL = URL(filePath: try #require(RealDaemon.binary))
         daemon.arguments = ["--port", String(port), "--session", session]
@@ -254,6 +261,13 @@ final class Scratch: @unchecked Sendable {
     }
 
     func stop() {
+        stopDaemon()
+        stopCore()
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    /// What turning "Let phones connect" off does: the daemon ends.
+    func stopDaemon() {
         if let daemon, daemon.isRunning {
             // Never hang here: five seconds after SIGTERM, SIGKILL.
             let asked = Date()
@@ -268,11 +282,13 @@ final class Scratch: @unchecked Sendable {
             }
         }
         daemon = nil
+    }
+
+    func stopCore() {
         if hcStarted, let hc = RealDaemon.hc {
             _ = try? run(hc, ["server", "stop"])
             hcStarted = false
         }
-        try? FileManager.default.removeItem(at: dir)
     }
 
     var fingerprint: String? {
@@ -331,6 +347,15 @@ final class Scratch: @unchecked Sendable {
         let phones = (readJSON("phones.json")?["phones"] as? [[String: Any]]) ?? []
         try writePrivate(
             "phones.json", ["phones": phones.filter { $0["id"] as? String != phoneId }])
+    }
+
+    /// The daemon ends in the middle of whatever it is at, as in a crash.
+    func killDaemon() {
+        guard let daemon else { return }
+        kill(daemon.processIdentifier, SIGKILL)
+        // Not `waitUntilExit`, which on the main actor never returns.
+        while daemon.isRunning { usleep(20_000) }
+        self.daemon = nil
     }
 
     /// What "Allow typing into shells" in Settings → Phone does: it writes

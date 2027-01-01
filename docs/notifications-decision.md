@@ -22,7 +22,7 @@ What decided it:
 ## Decided by the user, 2027-01-01
 
 1. CloudKit first: one Apple ID for both devices, and no Live Activities yet.
-2. One choice of events for all devices, not one per phone as in PLAN.md.
+2. One choice of events for all devices, not one per phone as first planned.
 3. The daemon's permanent App ID: `com.tempest.app.companion`, like its label.
 4. Dev builds go without notifications.
 
@@ -82,7 +82,7 @@ What decided it:
 | | CloudKit | Relay |
 |---|---|---|
 | Different Apple IDs, or a Mac without iCloud | **No** | Yes |
-| Different events for each device, as PLAN.md has it | **M** Not simply: an iPad got pushes through the Duo's subscription | Yes |
+| Different events for each device | **M** Not simply: an iPad got pushes through the Duo's subscription | Yes |
 | Live Activities (**D** [need an APNs server](https://developer.apple.com/documentation/activitykit/starting-and-updating-live-activities-with-activitykit-push-notifications)) | **No** | Yes |
 | Android | **No** | Through FCM |
 | One notification per agent, updated | **M** Yes (`collapseIDKey`) | Yes |
